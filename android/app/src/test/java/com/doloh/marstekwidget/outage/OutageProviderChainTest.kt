@@ -56,7 +56,10 @@ class OutageProviderChainTest {
         val fetcher = FakeFetcher(uaoRoutes + (OfficialSource.Yasno(3, 301).url to { HttpResponse(503, null, null, null) }))
         val result = chain(fetcher).fetch("dnipro", "1.1", today)
         assertEquals(OutageSourceKind.UA_OUTAGES, result.schedule!!.source)
-        assertTrue(result.notes.single().startsWith("YASNO:"))
+        // YASNO → DTEK mirror (no route here) → ua-outages
+        assertEquals(2, result.notes.size)
+        assertTrue(result.notes[0].startsWith("YASNO:"))
+        assertTrue(result.notes[1].startsWith("dtek-mirror:"))
     }
 
     @Test
@@ -112,8 +115,9 @@ class OutageProviderChainTest {
         val fetcher = FakeFetcher(uaoRoutes + (OblenergoParsers.KHARKIV_URL to { HttpResponse(403, null, null, null) }))
         val result = chain(fetcher).fetch("kharkiv", "1.1", today)
         assertNull(result.schedule) // kharkiv is ok:false in the captured aggregate too
-        assertEquals(2, result.notes.size)
-        assertTrue(result.notes[0].startsWith("Kharkiv: HTTP 403"))
+        assertEquals(3, result.notes.size) // Telegram (no route) → site 403 → ua-outages
+        assertTrue(result.notes[0].startsWith("kharkiv-tg:"))
+        assertTrue(result.notes[1].startsWith("Kharkiv: HTTP 403"))
     }
 
     @Test

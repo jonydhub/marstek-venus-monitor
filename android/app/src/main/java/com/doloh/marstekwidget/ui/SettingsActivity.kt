@@ -43,6 +43,7 @@ import com.doloh.marstekwidget.notify.AlertNotifier
 import com.doloh.marstekwidget.update.UpdateChecker
 import com.doloh.marstekwidget.update.UpdatePreferences
 import com.doloh.marstekwidget.widget.WidgetPreferences
+import com.doloh.marstekwidget.outage.OfficialSource
 import com.doloh.marstekwidget.outage.OfficialSources
 import com.doloh.marstekwidget.outage.OutageRegions
 import com.doloh.marstekwidget.settings.AppSettings
@@ -566,7 +567,9 @@ class SettingsActivity : Activity() {
             "Графік вимкнено: застосунок покаже лише, чи є світло (за резервним виходом)."
         } else {
             val chain = buildList {
-                OfficialSources.forRegion(region.id)?.let { add("${it.kind.displayName} (напряму)") }
+                OfficialSources.listFor(region.id).forEach {
+                    add(if (it is OfficialSource.DtekMirror) it.kind.displayName else "${it.kind.displayName} (напряму)")
+                }
                 if (region.inUaOutages) add("ua-outages (офіційні дані обленерго)")
             }
             if (chain.isEmpty()) "Графік недоступний — світло визначається за резервним виходом."

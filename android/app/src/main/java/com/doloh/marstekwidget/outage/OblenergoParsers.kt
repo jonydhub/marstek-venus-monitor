@@ -168,6 +168,8 @@ object OblenergoParsers {
         "filter[t][condition][operator]" to "CONTAINS",
         "filter[t][condition][value]" to "погодинн",
     ).joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
+    /** Kharkivoblenergo's Telegram channel, public web preview (the site's JSON:API answers 404 since ~11.2026). */
+    const val KHARKIV_TG_URL = "https://t.me/s/kharkivenergy"
     const val POLTAVA_URL = "https://www.poe.pl.ua/customs/dynamicgpv-info.php"
     const val ZAPORIZHZHIA_URL = "https://www.zoe.com.ua/outage/"
     const val CHERNIVTSI_URL = "https://oblenergo.cv.ua/shutdowns/"
@@ -212,6 +214,40 @@ object OblenergoParsers {
                 updatedAt = at?.format(iso),
             )
         }
+        return postsToDays(posts, today)
+    }
+
+    private val tgBlock = Regex("<div class=\"tgme_widget_message_wrap[\\s\\S]*?(?=<div class=\"tgme_widget_message_wrap|\\z)")
+    private val tgMessage = Regex(
+        "<div class=\"tgme_widget_message_text[^\"]*\"[^>]*>([\\s\\S]*?)</div>\\s*" +
+            "(?:<div class=\"tgme_widget_message_footer|<div class=\"tgme_widget_message_reply_markup)?",
+    )
+    private val tgTime = Regex("<time[^>]*datetime=\"([^\"]+)\"")
+    private val brTag = Regex("<br\\s*/?>")
+    private val anyTag = Regex("<[^>]+>")
+
+    /**
+     * Kharkivoblenergo Telegram channel (t.me/s/kharkivenergy): the same «ГПВ … на 1 грудня» text posts as the site.
+     * Same rules as server oblenergo.parse_kharkiv_telegram (keep in sync): message text (br → newline, tags
+     * stripped, entities decoded), <time datetime> = publish time, first line = title → [postsToDays].
+     */
+    fun kharkivTelegram(page: String, today: LocalDate): RegionDays {
+        val posts = mutableListOf<Post>()
+        for (block in tgBlock.findAll(page).map { it.value }) {
+            val text = tgMessage.find(block) ?: continue
+            val body = anyTag.replace(decodeEntities(brTag.replace(text.groupValues[1], "\n")), "").replace("&quot;", "\"")
+            val at = tgTime.find(block)?.groupValues?.get(1)?.let { stamp ->
+                runCatching { OffsetDateTime.parse(stamp).atZoneSameInstant(KYIV) }.getOrNull()
+            }
+            posts += Post(
+                title = body.trim().substringBefore('\n'),
+                body = body,
+                rank = at?.toEpochSecond() ?: Long.MIN_VALUE,
+                ref = at?.toLocalDate() ?: today,
+                updatedAt = at?.format(iso),
+            )
+        }
+        if (posts.isEmpty()) throw OutageSourceException("Kharkiv Telegram: no messages")
         return postsToDays(posts, today)
     }
 

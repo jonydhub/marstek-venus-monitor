@@ -16,11 +16,15 @@ data class OutageRegion(
     val defaultQueues: List<String> = OutageRegions.STANDARD_QUEUES,
 ) {
     /** Some source (direct official or ua-outages) covers the region; otherwise only the backup output tells. */
-    val hasScheduleSource: Boolean get() = inUaOutages || OfficialSources.forRegion(id) != null
+    val hasScheduleSource: Boolean get() = inUaOutages || OfficialSources.listFor(id).isNotEmpty()
 }
 
 object OutageRegions {
     val STANDARD_QUEUES: List<String> = (1..6).flatMap { listOf("$it.1", "$it.2") }
+    /** ДТЕК КЕМ: 60 groups 1.1…60.1 (same as server KYIV_QUEUES). */
+    val KYIV_QUEUES: List<String> = (1..60).map { "$it.1" }
+    /** ДТЕК ДнЕМ since 26.11.2026: 18 groups 1.1…18.1 (server DNIPRO_QUEUES). */
+    val DNIPRO_QUEUES: List<String> = (1..18).map { "$it.1" }
     private val collator: Collator = Collator.getInstance(Locale.forLanguageTag("uk-UA"))
     val nameOrder: Comparator<String> = Comparator { a, b -> collator.compare(a, b) }
 
@@ -37,9 +41,9 @@ object OutageRegions {
     }
 
     val all: List<OutageRegion> = listOf(
-        OutageRegion("kyiv", "Київ"),
+        OutageRegion("kyiv", "Київ", defaultQueues = KYIV_QUEUES),
         OutageRegion("kyiv-region", "Київська область", listOf("kiivska-oblast")),
-        OutageRegion("dnipro", "Дніпропетровська область (ДТЕК)", listOf("dnipro-dnem", "dnipropetrovska-oblast", "dnipro-city")),
+        OutageRegion("dnipro", "Дніпропетровська область (ДТЕК)", listOf("dnipro-dnem", "dnipropetrovska-oblast", "dnipro-city"), defaultQueues = DNIPRO_QUEUES),
         OutageRegion("dnipro-cek", "Дніпропетровська область (ЦЕК)"),
         OutageRegion("odesa", "Одеська область", listOf("odeska-oblast")),
         OutageRegion("donetsk", "Донецька область", listOf("donetska-oblast")),

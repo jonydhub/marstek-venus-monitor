@@ -13,26 +13,42 @@ sealed interface OfficialSource {
         override val kind get() = OutageSourceKind.YASNO
         val url: String get() = "https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/$regionId/dsos/$dsoId/planned-outages"
     }
-    /** Oblenergo website read directly (see [OblenergoParsers]). */
+    /** Oblenergo website (or its Telegram channel) read directly (see [OblenergoParsers]). */
     data class Oblenergo(override val kind: OutageSourceKind) : OfficialSource
+    /** DTEK schedules via the outage-data-ua mirror (see [DtekMirrorParser]); [offset] 1000 = ЦЕК groups. */
+    data class DtekMirror(val file: String, val offset: Int = 0) : OfficialSource {
+        override val kind get() = OutageSourceKind.DTEK_MIRROR
+        val url: String get() = DtekMirrorParser.urlFor(file)
+    }
 }
 
 /**
- * Direct official sources. DTEK regional sites are behind bot protection and are deliberately not scraped;
- * those regions use the ua-outages aggregate. Vinnytsiaoblenergo publishes only images and a captcha lookup.
+ * Direct sources per region, tried in order (same table as server regions.py `official`): the next one is used
+ * when the previous fails or has nothing published; ua-outages (gone since 26.11.2026) stays the last fallback.
+ * DTEK regional sites are behind bot protection and are not scraped — the outage-data-ua mirror republishes them.
+ * Vinnytsiaoblenergo publishes only images and a captcha lookup.
  */
 object OfficialSources {
-    fun forRegion(regionId: String): OfficialSource? = when (regionId) {
-        "lviv" -> OfficialSource.Loe
-        "kyiv" -> OfficialSource.Yasno(25, 902)
-        "dnipro" -> OfficialSource.Yasno(3, 301)
-        "dnipro-cek" -> OfficialSource.Yasno(3, 303)
-        "kharkiv" -> OfficialSource.Oblenergo(OutageSourceKind.KHARKIV)
-        "poltava" -> OfficialSource.Oblenergo(OutageSourceKind.POLTAVA)
-        "zaporizhzhia" -> OfficialSource.Oblenergo(OutageSourceKind.ZAPORIZHZHIA)
-        "chernivtsi" -> OfficialSource.Oblenergo(OutageSourceKind.CHERNIVTSI)
-        else -> null
+    fun listFor(regionId: String): List<OfficialSource> = when (regionId) {
+        "lviv" -> listOf(OfficialSource.Loe)
+        "kyiv" -> listOf(OfficialSource.Yasno(25, 902), OfficialSource.DtekMirror("kyiv"))
+        "kyiv-region" -> listOf(OfficialSource.DtekMirror("kyiv-region"))
+        "dnipro" -> listOf(OfficialSource.Yasno(3, 301), OfficialSource.DtekMirror("dnipro"))
+        "dnipro-cek" -> listOf(OfficialSource.Yasno(3, 303), OfficialSource.DtekMirror("dnipro", 1000))
+        "odesa" -> listOf(OfficialSource.DtekMirror("odesa"))
+        "kharkiv" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.KHARKIV_TG), OfficialSource.Oblenergo(OutageSourceKind.KHARKIV))
+        "poltava" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.POLTAVA))
+        "zaporizhzhia" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.ZAPORIZHZHIA))
+        "chernivtsi" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.CHERNIVTSI))
+        else -> emptyList()
     }
+
+    /** The first (preferred) direct source. */
+    fun forRegion(regionId: String): OfficialSource? = listFor(regionId).firstOrNull()
+
+    /** Tags in chain order including ua-outages (server `sources_for`), e.g. kyiv → [YASNO, dtek-mirror, ua-outages]. */
+    fun chainTags(region: OutageRegion): List<String> =
+        listFor(region.id).map { it.kind.tag } + if (region.inUaOutages) listOf(OutageSourceKind.UA_OUTAGES.tag) else emptyList()
 }
 
 /** YASNO public planned-outages JSON: {queue: {today|tomorrow: {slots:[{start,end,type}], date, status}, updatedOn}}. */

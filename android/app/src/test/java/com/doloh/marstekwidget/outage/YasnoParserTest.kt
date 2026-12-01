@@ -47,9 +47,10 @@ class YasnoParserTest {
         assertEquals(OfficialSource.Yasno(25, 902), OfficialSources.forRegion("kyiv"))
         assertEquals(OfficialSource.Yasno(3, 301), OfficialSources.forRegion("dnipro"))
         assertEquals(OfficialSource.Yasno(3, 303), OfficialSources.forRegion("dnipro-cek"))
-        assertEquals(null, OfficialSources.forRegion("kyiv-region")) // DTEK site behind bot protection: aggregators only
-        assertEquals(null, OfficialSources.forRegion("odesa"))
-        assertEquals(OutageSourceKind.KHARKIV, OfficialSources.forRegion("kharkiv")!!.kind)
+        // DTEK sites are behind bot protection: the outage-data-ua mirror republishes them
+        assertEquals(OfficialSource.DtekMirror("kyiv-region"), OfficialSources.forRegion("kyiv-region"))
+        assertEquals(OfficialSource.DtekMirror("odesa"), OfficialSources.forRegion("odesa"))
+        assertEquals(OutageSourceKind.KHARKIV_TG, OfficialSources.forRegion("kharkiv")!!.kind)
         assertEquals(OutageSourceKind.CHERNIVTSI, OfficialSources.forRegion("chernivtsi")!!.kind)
         assertEquals(null, OfficialSources.forRegion("vinnytsia")) // images + captcha only
         assertEquals(

@@ -9,26 +9,48 @@ interface OutageProvider {
     fun fetch(region: OutageRegion, queue: String, today: LocalDate): OutageSchedule
 }
 
+/** Every direct source of the region, in order ([OfficialSources.listFor]); the chain tries them one by one. */
 class OfficialOutageProvider(private val fetcher: HttpFetcher) : OutageProvider {
     override val tag = "official"
-    override fun appliesTo(region: OutageRegion) = OfficialSources.forRegion(region.id) != null
+    override fun appliesTo(region: OutageRegion) = OfficialSources.listFor(region.id).isNotEmpty()
     fun tagFor(region: OutageRegion) = OfficialSources.forRegion(region.id)?.kind?.tag ?: tag
+    fun sources(region: OutageRegion): List<OfficialSource> = OfficialSources.listFor(region.id)
 
+    /** The region's first direct source (the chain uses [fetchFrom] for each source in turn). */
     override fun fetch(region: OutageRegion, queue: String, today: LocalDate): OutageSchedule =
-        when (val source = OfficialSources.forRegion(region.id)) {
-            OfficialSource.Loe -> LoeParser.parseMenus(fetcher.fetchText(LoeParser.URL, "application/ld+json"), queue)
-            is OfficialSource.Yasno -> YasnoParser.parse(fetcher.fetchText(source.url), queue)
-            is OfficialSource.Oblenergo -> oblenergoDays(source.kind, today).toSchedule(source.kind, queue, today)
-            null -> throw OutageSourceException("no official source")
-        }
+        fetchFrom(OfficialSources.forRegion(region.id) ?: throw OutageSourceException("no official source"), queue, today)
 
-    /** The operator's group list (for the queue picker); throws when the site is unreachable. */
+    fun fetchFrom(source: OfficialSource, queue: String, today: LocalDate): OutageSchedule = when (source) {
+        OfficialSource.Loe -> LoeParser.parseMenus(fetcher.fetchText(LoeParser.URL, "application/ld+json"), queue)
+        is OfficialSource.Yasno -> YasnoParser.parse(fetcher.fetchText(source.url), queue)
+        is OfficialSource.DtekMirror -> DtekMirrorParser.schedule(fetcher.fetchText(source.url), source.offset, queue, today)
+        is OfficialSource.Oblenergo -> oblenergoDays(source.kind, today).toSchedule(source.kind, queue, today)
+    }
+
+    /**
+     * The operator's group list (for the queue picker) from the first source that lists groups (oblenergo pages,
+     * DTEK mirror); empty when none does; throws when every such source is unreachable.
+     */
     fun groups(region: OutageRegion, today: LocalDate): List<String> {
-        val source = OfficialSources.forRegion(region.id) as? OfficialSource.Oblenergo ?: return emptyList()
-        return oblenergoDays(source.kind, today).groups
+        var error: Exception? = null
+        for (source in OfficialSources.listFor(region.id)) {
+            try {
+                val groups = when (source) {
+                    is OfficialSource.Oblenergo -> oblenergoDays(source.kind, today).groups
+                    is OfficialSource.DtekMirror -> DtekMirrorParser.parse(fetcher.fetchText(source.url), source.offset).days.groups
+                    else -> continue
+                }
+                if (groups.isNotEmpty()) return groups
+            } catch (e: Exception) {
+                error = e
+            }
+        }
+        error?.let { throw it }
+        return emptyList()
     }
 
     private fun oblenergoDays(kind: OutageSourceKind, today: LocalDate): RegionDays = when (kind) {
+        OutageSourceKind.KHARKIV_TG -> OblenergoParsers.kharkivTelegram(fetcher.fetchText(OblenergoParsers.KHARKIV_TG_URL, HTML), today)
         OutageSourceKind.KHARKIV ->
             OblenergoParsers.kharkiv(fetcher.fetchText(OblenergoParsers.KHARKIV_URL, "application/vnd.api+json"), today)
         OutageSourceKind.POLTAVA -> OblenergoParsers.poltava(fetcher.fetchText(OblenergoParsers.POLTAVA_URL, HTML), today)
@@ -59,17 +81,23 @@ class UaOutagesProvider(private val fetcher: HttpFetcher) : OutageProvider {
 
 data class OutageChainResult(val schedule: OutageSchedule?, val notes: List<String>)
 
-/** Per-region chain: direct official source → ua-outages (official data, aggregated); first non-empty wins. */
+/**
+ * Per-region chain: the region's direct sources in order (e.g. kyiv: YASNO → DTEK mirror; kharkiv: Telegram →
+ * site) → ua-outages (official data, aggregated); first non-empty wins, a failing or empty source falls through.
+ */
 class OutageProviderChain(private val providers: List<OutageProvider>) {
     fun fetch(regionId: String, queue: String, today: LocalDate): OutageChainResult {
         val region = OutageRegions.byId(regionId) ?: return OutageChainResult(null, listOf("unknown region $regionId"))
         val notes = mutableListOf<String>()
         var lastEmpty: OutageSchedule? = null
-        for (provider in providers) {
-            if (!provider.appliesTo(region)) continue
-            val tag = (provider as? OfficialOutageProvider)?.tagFor(region) ?: provider.tag
+        val steps = providers.filter { it.appliesTo(region) }.flatMap { provider ->
+            if (provider is OfficialOutageProvider) {
+                provider.sources(region).map { source -> source.kind.tag to { provider.fetchFrom(source, queue, today) } }
+            } else listOf(provider.tag to { provider.fetch(region, queue, today) })
+        }
+        for ((tag, step) in steps) {
             try {
-                val schedule = provider.fetch(region, queue, today)
+                val schedule = step()
                 if (!schedule.isEmpty) return OutageChainResult(schedule, notes)
                 lastEmpty = schedule
                 notes += "$tag: empty"

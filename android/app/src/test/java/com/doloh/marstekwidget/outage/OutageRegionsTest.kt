@@ -25,6 +25,8 @@ class OutageRegionsTest {
         }
         assertEquals((1..12).map(Int::toString), OutageRegions.byId("chernivtsi")!!.defaultQueues)
         assertEquals("6.2", OutageRegions.byId("kharkiv")!!.defaultQueues.last())
+        assertEquals(60, OutageRegions.byId("kyiv")!!.defaultQueues.size)
+        assertEquals("18.1", OutageRegions.byId("dnipro")!!.defaultQueues.last())
         assertNull(OutageRegions.byId("atlantis"))
     }
 
