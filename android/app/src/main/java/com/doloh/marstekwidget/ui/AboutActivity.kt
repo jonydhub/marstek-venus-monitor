@@ -10,6 +10,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.doloh.marstekwidget.BuildConfig
 import com.doloh.marstekwidget.R
+import com.doloh.marstekwidget.diag.CrashLog
+import com.doloh.marstekwidget.diag.CrashReport
 import com.doloh.marstekwidget.update.AppUpdate
 import com.doloh.marstekwidget.update.UpdateCheckOutcome
 import com.doloh.marstekwidget.update.UpdateChecker
@@ -28,6 +30,7 @@ class AboutActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var updateLine: TextView
     private lateinit var updateButtons: LinearLayout
+    private lateinit var crashLines: LinearLayout
     private var checking = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +54,15 @@ class AboutActivity : Activity() {
         updates.addView(updateButtons)
         page.addView(updates, ui.matchWrap(10))
         renderUpdate(null)
+
+        // «Збої»: crashes / ANR recorded on this phone (own records + Android's exit history) — copy or share the
+        // report; nothing is sent anywhere by itself.
+        val crashes = ui.card()
+        crashes.addView(ui.title("Збої"))
+        crashLines = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        crashes.addView(crashLines)
+        page.addView(crashes, ui.matchWrap(10))
+        renderCrashes()
 
         val disclaimer = ui.card()
         disclaimer.addView(ui.label("Неофіційний застосунок, не пов'язаний з Marstek.", 13f, Ui.AMBER, true))
@@ -111,6 +123,32 @@ class AboutActivity : Activity() {
         }, ui.matchWrap(6))
     }
 
+    private fun renderCrashes() {
+        val ui = Ui(this)
+        scope.launch {
+            val entries = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { CrashLog.entries(this@AboutActivity) }.getOrDefault(emptyList()) }
+            crashLines.removeAllViews()
+            crashLines.addView(ui.label(CrashReport.summary(entries), 12f, if (entries.isEmpty()) Ui.MUTED else Ui.AMBER, entries.isNotEmpty()))
+            if (entries.isEmpty()) return@launch
+            entries.take(5).forEach { crashLines.addView(ui.hint(CrashReport.line(it))) }
+            val text = kotlinx.coroutines.withContext(Dispatchers.IO) { CrashLog.report(this@AboutActivity) }
+            crashLines.addView(ui.button("Скопіювати звіт") {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Marstek Energy — збої", text))
+                android.widget.Toast.makeText(this@AboutActivity, "Звіт скопійовано", android.widget.Toast.LENGTH_SHORT).show()
+            }, ui.matchWrap(6))
+            crashLines.addView(ui.button("Надіслати звіт") {
+                runCatching {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Marstek Energy — збої")
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }, "Надіслати звіт"))
+                }
+            }, ui.matchWrap(4))
+        }
+    }
+
     private fun open(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
@@ -121,8 +159,9 @@ class AboutActivity : Activity() {
             Triple("Marstek Open API", "Локальний UDP JSON-RPC інтерфейс батареї (лише методи Get). Marstek — торгова марка її власника.", null),
             Triple("Львівобленерго", "Відкритий API графіків погодинних відключень (api.loe.lviv.ua).", "https://poweron.loe.lviv.ua/"),
             Triple("YASNO", "Публічний API планових відключень для Києва та Дніпра.", "https://yasno.ua/"),
-            Triple("Харківобленерго, Полтаваобленерго, Запоріжжяобленерго, Чернівціобленерго", "Графіки читаються напряму з офіційних сайтів обленерго (не частіше ніж раз на 10 хв).", null),
-            Triple("ua-outages — Pavlo Huk (MIT)", "Агрегат офіційних даних обленерго (hukpo/ua-outages), оновлюється кожні ~15 хв; з нього ж портовано розбір сайтів Харків-, Полтава-, Запоріжжя- та Чернівціобленерго.", "https://github.com/hukpo/ua-outages"),
+            Triple("Харківобленерго, Полтаваобленерго, Запоріжжяобленерго, Чернівціобленерго", "Графіки читаються напряму з офіційних сайтів і Telegram-каналу Харківобленерго (не частіше ніж раз на 10 хв).", null),
+            Triple("outage-data-ua — Baskerville42 (MIT)", "Публічне дзеркало графіків ДТЕК (Київ, Київщина, Дніпро, Одеса), оновлюється кожні ~5 хв.", "https://github.com/Baskerville42/outage-data-ua"),
+            Triple("ua-outages — Pavlo Huk (MIT)", "З нього портовано розбір сайтів Харків-, Полтава-, Запоріжжя- та Чернівціобленерго. Сам агрегат закрито 26.11.2026 — лишається останнім запасним джерелом.", "https://github.com/hukpo/ua-outages"),
             Triple("AndroidX WorkManager (Apache-2.0)", "Фонові оновлення віджетів.", null),
         )
     }

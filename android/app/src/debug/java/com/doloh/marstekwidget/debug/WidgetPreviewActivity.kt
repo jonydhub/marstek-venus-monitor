@@ -87,6 +87,7 @@ class WidgetPreviewActivity : Activity() {
             lightPreview(case, intent.getStringExtra("lpage") ?: "blocks", intent.getBooleanExtra("clean", false))
             return
         }
+        if (intent.getBooleanExtra("crash", false)) throw IllegalStateException("debug crash for «Збої»")
         if (intent.getBooleanExtra("pin_schedules", false)) {
             // emulator check without dragging from the picker: the launcher asks «Add to home screen?»
             val manager = android.appwidget.AppWidgetManager.getInstance(this)
