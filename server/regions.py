@@ -1,7 +1,9 @@
 """Canonical outage regions (ids = hukpo/ua-outages RegionId) and the sources that cover each.
 
-`official`: direct operator source we read ourselves (loe, yasno, kharkiv, poltava, zaporizhzhia,
-chernivtsi — see outage.py / yasno.py / oblenergo.py); `ua`: present in the ua-outages aggregate.
+`official`: direct sources we read ourselves, tried in order (loe, yasno, dtek-mirror, kharkiv-tg, kharkiv,
+poltava, zaporizhzhia, chernivtsi — see outage.py / yasno.py / dtekmirror.py / oblenergo.py); the next one is
+used when the previous fails or has nothing published. `ua`: present in the ua-outages aggregate (gone since
+26.11.2026 — kept as the last fallback in case it returns).
 `aliases`: legacy region slugs from earlier configurations (e.g. lvivska-oblast), still accepted.
 A region with neither source has no schedule: grid state comes from the backup output only.
 """
@@ -10,24 +12,27 @@ from __future__ import annotations
 import re
 
 DEFAULT_QUEUES = tuple(f"{n}.{s}" for n in range(1, 7) for s in (1, 2))
+KYIV_QUEUES = tuple(f"{n}.1" for n in range(1, 61))  # ДТЕК КЕМ: 60 groups 1.1…60.1
+DNIPRO_QUEUES = tuple(f"{n}.1" for n in range(1, 19))  # ДТЕК ДнЕМ since 26.11.2026: 18 groups 1.1…18.1
 
 
 def _r(name, operator, aliases=(), official=None, ua=True, queues=DEFAULT_QUEUES):
+    official = (official,) if isinstance(official, str) else tuple(official or ())
     return {"name_ua": name, "operator": operator, "official": official, "ua": ua,
             "aliases": tuple(aliases), "queues": tuple(queues)}
 
 
 REGIONS = {
-    "kyiv": _r("Київ", "ДТЕК Київські електромережі (через YASNO)", (), "yasno"),
-    "kyiv-region": _r("Київська область", "ДТЕК Київські регіональні електромережі", ("kiivska-oblast",)),
+    "kyiv": _r("Київ", "ДТЕК Київські електромережі (через YASNO)", (), ("yasno", "dtek-mirror"), queues=KYIV_QUEUES),
+    "kyiv-region": _r("Київська область", "ДТЕК Київські регіональні електромережі", ("kiivska-oblast",), ("dtek-mirror",)),
     "dnipro": _r("Дніпропетровська область (ДТЕК)", "ДТЕК Дніпровські електромережі (через YASNO)",
-                 ("dnipro-dnem", "dnipropetrovska-oblast", "dnipro-city"), "yasno"),
-    "dnipro-cek": _r("Дніпропетровська область (ЦЕК)", "Центральна енергетична компанія (через YASNO)", (), "yasno"),
-    "odesa": _r("Одеська область", "ДТЕК Одеські електромережі", ("odeska-oblast",)),
+                 ("dnipro-dnem", "dnipropetrovska-oblast", "dnipro-city"), ("yasno", "dtek-mirror"), queues=DNIPRO_QUEUES),
+    "dnipro-cek": _r("Дніпропетровська область (ЦЕК)", "Центральна енергетична компанія (через YASNO)", (), ("yasno", "dtek-mirror")),
+    "odesa": _r("Одеська область", "ДТЕК Одеські електромережі", ("odeska-oblast",), ("dtek-mirror",)),
     "donetsk": _r("Донецька область", "ДТЕК Донецькі електромережі", ("donetska-oblast",)),
     "mykolaiv": _r("Миколаївська область", "Миколаївобленерго", ("mikolaivska-oblast",)),
     "poltava": _r("Полтавська область", "Полтаваобленерго", ("poltavska-oblast",), "poltava"),
-    "kharkiv": _r("Харківська область", "Харківобленерго", ("kharkivska-oblast", "harkivska-oblast"), "kharkiv"),
+    "kharkiv": _r("Харківська область", "Харківобленерго", ("kharkivska-oblast", "harkivska-oblast"), ("kharkiv-tg", "kharkiv")),
     "zaporizhzhia": _r("Запорізька область", "Запоріжжяобленерго", ("zaporizka-oblast",), "zaporizhzhia"),
     "cherkasy": _r("Черкаська область", "Черкасиобленерго", ("cherkaska-oblast",)),
     "sumy": _r("Сумська область", "Сумиобленерго", ("sumska-oblast",)),
@@ -66,7 +71,7 @@ def sources_for(region_id):
     info = REGIONS.get(region_id)
     if info is None:
         return ["ua-outages"] if region_id and _UZ_RE.match(region_id) else []
-    return ([info["official"]] if info["official"] else []) + (["ua-outages"] if info["ua"] else [])
+    return list(info["official"]) + (["ua-outages"] if info["ua"] else [])
 
 
 def _natural(queue):

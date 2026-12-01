@@ -101,10 +101,11 @@ class RegionTableTests(unittest.TestCase):
     def test_canonical_ids_follow_ua_outages(self):
         for rid in ("kyiv", "kyiv-region", "dnipro", "dnipro-cek", "odesa", "lviv", "kharkiv", "vinnytsia"):
             self.assertIn(rid, REGIONS)
-        self.assertEqual(REGIONS["lviv"]["official"], "loe")
-        self.assertEqual(REGIONS["kyiv"]["official"], "yasno")
-        self.assertEqual(REGIONS["dnipro"]["official"], "yasno")
-        self.assertIsNone(REGIONS["odesa"]["official"])
+        self.assertEqual(REGIONS["lviv"]["official"], ("loe",))
+        self.assertEqual(REGIONS["kyiv"]["official"], ("yasno", "dtek-mirror"))
+        self.assertEqual(REGIONS["dnipro"]["official"], ("yasno", "dtek-mirror"))
+        self.assertEqual(REGIONS["odesa"]["official"], ("dtek-mirror",))
+        self.assertEqual(REGIONS["ternopil"]["official"], ())
         self.assertEqual(REGIONS["lviv"]["operator"], "Львівобленерго")
 
     def test_legacy_slugs_are_accepted_as_aliases(self):
@@ -123,9 +124,9 @@ class RegionTableTests(unittest.TestCase):
         catalog = build_region_catalog(NOW)
         by_id = {r["id"]: r for r in catalog}
         self.assertEqual(by_id["lviv"]["sources"], ["loe", "ua-outages"])
-        self.assertEqual(by_id["kyiv"]["sources"], ["yasno", "ua-outages"])
-        self.assertEqual(by_id["odesa"]["sources"], ["ua-outages"])
-        self.assertEqual(by_id["kharkiv"]["sources"], ["kharkiv", "ua-outages"])
+        self.assertEqual(by_id["kyiv"]["sources"], ["yasno", "dtek-mirror", "ua-outages"])
+        self.assertEqual(by_id["odesa"]["sources"], ["dtek-mirror", "ua-outages"])
+        self.assertEqual(by_id["kharkiv"]["sources"], ["kharkiv-tg", "kharkiv", "ua-outages"])
         self.assertEqual(by_id["poltava"]["sources"], ["poltava", "ua-outages"])
         self.assertEqual(by_id["zaporizhzhia"]["sources"], ["zaporizhzhia", "ua-outages"])
         self.assertEqual(by_id["chernivtsi"]["sources"], ["chernivtsi", "ua-outages"])

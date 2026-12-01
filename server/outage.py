@@ -427,6 +427,7 @@ def build_outage_service(settings, ua_client=None, direct_clients=None):
     from oblenergo import DIRECT_FETCHERS
     from regions import resolve_region, sources_for
     from uaoutages import UaOutagesFetcher
+    from dtekmirror import DtekMirrorFetcher
     from yasno import YasnoFetcher
     provider, queue = settings.outage_provider, settings.outage_queue
     region = resolve_region(settings.outage_region) if settings.outage_region else None
@@ -436,6 +437,7 @@ def build_outage_service(settings, ua_client=None, direct_clients=None):
     make = {
         "loe": loe,
         "yasno": lambda: YasnoFetcher(region, queue),
+        "dtek-mirror": lambda: DtekMirrorFetcher(region, queue),
         "ua-outages": lambda: UaOutagesFetcher(region, queue, client=ua_client),
     }
     for name, cls in DIRECT_FETCHERS.items():

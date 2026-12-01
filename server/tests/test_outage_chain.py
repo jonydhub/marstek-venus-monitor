@@ -130,23 +130,27 @@ class BuildServiceTests(unittest.TestCase):
         self.assertEqual(self.names(MARSTEK_OUTAGE_REGION="lviv", MARSTEK_OUTAGE_QUEUE="1.1")[0],
                          ["loe", "ua-outages"])
 
-    def test_auto_kyiv_and_dnipro_use_yasno_then_ua_outages(self):
+    def test_auto_kyiv_and_dnipro_use_yasno_then_dtek_mirror_then_ua_outages(self):
         for region in ("kyiv", "dnipro-cek", "dnipro"):
             self.assertEqual(self.names(MARSTEK_OUTAGE_REGION=region, MARSTEK_OUTAGE_QUEUE="1.1")[0],
-                             ["yasno", "ua-outages"])
+                             ["yasno", "dtek-mirror", "ua-outages"])
 
     def test_auto_direct_oblenergo_regions(self):
-        for region, legacy in (("kharkiv", "harkivska-oblast"), ("poltava", "poltavska-oblast"),
+        for region, legacy in (("poltava", "poltavska-oblast"),
                                ("zaporizhzhia", "zaporizka-oblast"), ("chernivtsi", "chernivetska-oblast")):
             names, service = self.names(MARSTEK_OUTAGE_REGION=legacy, MARSTEK_OUTAGE_QUEUE="1")
             self.assertEqual(names, [region, "ua-outages"])
             self.assertEqual(service.region, region)
-        labels = [f.label for f in self.names(MARSTEK_OUTAGE_REGION="kharkiv", MARSTEK_OUTAGE_QUEUE="1.1")[1].fetchers]
-        self.assertEqual(labels, ["Харківобленерго", "ua-outages"])
+        names, service = self.names(MARSTEK_OUTAGE_REGION="harkivska-oblast", MARSTEK_OUTAGE_QUEUE="1.1")
+        self.assertEqual(names, ["kharkiv-tg", "kharkiv", "ua-outages"])
+        self.assertEqual(service.region, "kharkiv")
+        labels = [f.label for f in service.fetchers]
+        self.assertEqual(labels, ["Харківобленерго (Telegram)", "Харківобленерго", "ua-outages"])
 
     def test_auto_other_region_uses_ua_outages_only(self):
         self.assertEqual(self.names(MARSTEK_OUTAGE_REGION="odeska-oblast", MARSTEK_OUTAGE_QUEUE="1.1")[0],
-                         ["ua-outages"])
+                         ["dtek-mirror", "ua-outages"])
+        self.assertEqual(self.names(MARSTEK_OUTAGE_REGION="ternopil", MARSTEK_OUTAGE_QUEUE="1.1")[0], ["ua-outages"])
         self.assertEqual(self.names(MARSTEK_OUTAGE_REGION="uz-lviv", MARSTEK_OUTAGE_QUEUE="1.1")[0], ["ua-outages"])
 
     def test_region_without_any_source_reports_schedule_unavailable(self):

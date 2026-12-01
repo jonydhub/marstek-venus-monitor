@@ -16,6 +16,10 @@ Outage schedule data sources (read at runtime over public HTTP, not redistribute
    https://app.yasno.ua/api/blackout-service/public/shutdowns/...
    Data belongs to YASNO / DTEK Kyiv Electric Networks / DTEK Dnipro Electric Networks / CEK.
 
+3a. Baskerville42/outage-data-ua — https://github.com/Baskerville42/outage-data-ua
+   MIT License. Public JSON mirror of the DTEK outage pages (Kyiv, Kyiv region, Odesa, Dnipro),
+   used as a second schedule source. Schedule data belongs to DTEK.
+
 3. hukpo/ua-outages — https://github.com/hukpo/ua-outages
    Static aggregate https://hukpo.github.io/ua-outages/data/now.json of official operator
    schedules. Copyright (c) 2026 Pavlo Huk, MIT License. The compact data format

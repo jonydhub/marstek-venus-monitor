@@ -210,6 +210,31 @@ def parse_kharkiv(payload, now: datetime) -> dict:
     return posts_to_entry(posts, now)
 
 
+# --- Kharkivoblenergo Telegram channel (public web preview t.me/s/…): the same «ГПВ … на 1 грудня» text posts.
+# The site's JSON:API answers 404 since ~11.2026; the channel is the operator's own publication. ---
+
+KHARKIV_TG_URL = "https://t.me/s/kharkivenergy"
+_TG_MESSAGE = re.compile(r'<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>\s*(?:<div class="tgme_widget_message_footer|<div class="tgme_widget_message_reply_markup)?')
+_TG_BLOCK = re.compile(r'<div class="tgme_widget_message_wrap[\s\S]*?(?=<div class="tgme_widget_message_wrap|\Z)')
+_TG_TIME = re.compile(r'<time[^>]*datetime="([^"]+)"')
+
+
+def parse_kharkiv_telegram(page: str, now: datetime) -> dict:
+    posts = []
+    for block in _TG_BLOCK.findall(page or ""):
+        text = _TG_MESSAGE.search(block)
+        if not text:
+            continue
+        body = _decode_entities(re.sub(r"<br\s*/?>", "\n", text.group(1)))
+        body = re.sub(r"&quot;", '"', _TAG.sub("", body))
+        when = _TG_TIME.search(block)
+        title = body.strip().split("\n", 1)[0]
+        posts.append((title, body, _parse_iso(when.group(1)) if when else None))
+    if not posts:
+        raise ValueError("Kharkiv Telegram: no messages")
+    return posts_to_entry(posts, now)
+
+
 # --- Zaporizhzhiaoblenergo: WordPress archive page, newest post first ---
 
 ZAPORIZHZHIA_URL = "https://www.zoe.com.ua/outage/"
@@ -362,6 +387,13 @@ class KharkivFetcher(_DirectFetcher):
         return parse_kharkiv(self.client.get(KHARKIV_URL), now)
 
 
+class KharkivTelegramFetcher(_DirectFetcher):
+    name, label, website = "kharkiv-tg", "Харківобленерго (Telegram)", KHARKIV_TG_URL
+
+    def entry(self, now):
+        return parse_kharkiv_telegram(self.client.get(KHARKIV_TG_URL), now)
+
+
 class PoltavaFetcher(_DirectFetcher):
     name, label, website = "poltava", "Полтаваобленерго", "https://www.poe.pl.ua/disconnection/power-outages/"
 
@@ -387,4 +419,4 @@ class ChernivtsiFetcher(_DirectFetcher):
         return parse_chernivtsi(pages)
 
 
-DIRECT_FETCHERS = {cls.name: cls for cls in (KharkivFetcher, PoltavaFetcher, ZaporizhzhiaFetcher, ChernivtsiFetcher)}
+DIRECT_FETCHERS = {cls.name: cls for cls in (KharkivTelegramFetcher, KharkivFetcher, PoltavaFetcher, ZaporizhzhiaFetcher, ChernivtsiFetcher)}
