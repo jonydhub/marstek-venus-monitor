@@ -1,4 +1,7 @@
-"""DTEK schedules through the public mirror Baskerville42/outage-data-ua (MIT, refreshed ~every 5 min).
+"""DTEK schedules through the public mirror uapowerguardkit/outage-data-ua (MIT, refreshed ~every 5 min).
+
+The fork Baskerville42/outage-data-ua we used first was deleted on ~30.11.2026; the original repo is read through
+two hosts in turn: raw.githubusercontent (fresh) and the jsDelivr CDN (lags up to ~2 h, different host).
 
 The DTEK sites (КЕМ, КРЕМ, ОЕМ, ДнЕМ) embed `DisconSchedule.fact` — hourly cells per group — and Kyiv
 region's site is behind a WAF we do not bypass; the mirror republishes that object as JSON:
@@ -18,8 +21,12 @@ from netcache import CachedJsonClient
 from oblenergo import KYIV, MAYBE, OFF
 from uaoutages import parse_region_days
 
-MIRROR_URL = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{file}.json"
-WEBSITE = "https://github.com/Baskerville42/outage-data-ua"
+MIRROR_URLS = (
+    "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/{file}.json",
+    "https://cdn.jsdelivr.net/gh/uapowerguardkit/outage-data-ua@main/data/{file}.json",
+)
+MIRROR_URL = MIRROR_URLS[0]
+WEBSITE = "https://github.com/uapowerguardkit/outage-data-ua"
 # region id → (mirror file, group-number offset); ЦЕК groups are 1001.1… in the Dnipro file
 MIRROR_REGIONS = {
     "kyiv": ("kyiv", 0),
@@ -110,7 +117,15 @@ class DtekMirrorFetcher:
 
     def fetch(self, now=None) -> dict:
         now = (now or datetime.now(KYIV)).astimezone(KYIV)
-        entry = parse_mirror(self.client.get(MIRROR_URL.format(file=self.file)), self.offset)
+        entry, error = None, None
+        for url in MIRROR_URLS:  # first host that answers with a parsable file
+            try:
+                entry = parse_mirror(self.client.get(url.format(file=self.file)), self.offset)
+                break
+            except Exception as exc:  # noqa: BLE001 — try the next host, re-raise the last error
+                error = exc
+        if entry is None:
+            raise error or OSError("outage-data-ua unavailable")
         if entry["groups"] and self.queue not in entry["groups"]:
             raise LookupError("queue_not_found")
         parsed = parse_region_days(entry, self.queue, today=now.date().isoformat())

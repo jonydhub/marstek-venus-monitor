@@ -80,6 +80,29 @@ class MirrorParseTests(unittest.TestCase):
             DtekMirrorFetcher("kyiv-region", "9.1", client=Client(payload)).fetch(NOW)
 
 
+class MirrorHostsTests(unittest.TestCase):
+    def test_original_repo_then_cdn(self):
+        class Hosts:
+            def __init__(self):
+                self.urls = []
+
+            def get(self, url):
+                self.urls.append(url)
+                if "raw.githubusercontent.com" in url:
+                    raise OSError("404")
+                return mirror({"GPV1.1": {"20": "no"}})
+        client = Hosts()
+        r = DtekMirrorFetcher("kyiv-region", "1.1", client=client).fetch(NOW)
+        self.assertEqual(windows(r, "1.1"), [("19:00", "20:00")])
+        self.assertEqual(client.urls, [
+            "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json",
+            "https://cdn.jsdelivr.net/gh/uapowerguardkit/outage-data-ua@main/data/kyiv-region.json"])
+
+    def test_all_hosts_down_raises_last_error(self):
+        with self.assertRaises(OSError):
+            DtekMirrorFetcher("odesa", "1.1", client=Client(error=OSError("down"))).fetch(NOW)
+
+
 class KharkivTelegramTests(unittest.TestCase):
     PAGE = (FIX / "kharkiv_telegram.html").read_text(encoding="utf-8")
 
