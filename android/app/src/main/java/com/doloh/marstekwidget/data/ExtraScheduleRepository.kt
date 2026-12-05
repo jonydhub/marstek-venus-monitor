@@ -52,7 +52,7 @@ class ExtraScheduleRepository(context: Context) {
     fun cachedAll(): List<Pair<ExtraSchedule, ExtraScheduleData?>> = list().map { it to cached(it) }
 
     /**
-     * Blocking; call off the main thread. Fetches every entry whose last attempt is older than 10 min ([force]: all,
+     * Blocking; call off the main thread. Fetches every entry whose last attempt is older than 10 min (1 min after a failure; [force]: all,
      * or only [onlyKey]). Returns true when some cache changed.
      */
     fun refreshIfDue(force: Boolean = false, onlyKey: String? = null): Boolean {
@@ -63,7 +63,7 @@ class ExtraScheduleRepository(context: Context) {
             if (OutageRegions.byId(entry.region)?.hasScheduleSource != true) continue
             val now = System.currentTimeMillis()
             val last = prefs.getLong(A + entry.key, 0L)
-            if (!force && now - last in 0 until OutageRepository.MIN_INTERVAL_MS) continue
+            if (!force && now - last in 0 until OutageRepository.intervalAfter(prefs.contains(E + entry.key))) continue
             // one fetch per schedule at a time (worker, main screen and Settings may ask together)
             if (!inFlight.add(entry.key)) continue
             try {

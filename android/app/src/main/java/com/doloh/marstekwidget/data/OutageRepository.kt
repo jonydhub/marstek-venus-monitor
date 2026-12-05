@@ -33,6 +33,12 @@ class OutageRepository(context: Context) {
         )
     }
 
+    /** «Оновити графік»: the next [refreshIfDue] (from the telemetry refresh that follows) fetches right away. */
+    fun expire() = prefs.edit().remove(KEY_ATTEMPT).apply()
+
+    /** [expire] was asked and not served yet: the caller should wait for the fetch instead of showing the cache. */
+    fun expired(): Boolean = prefs.contains(KEY_ID) && !prefs.contains(KEY_ATTEMPT)
+
     /** Blocking; call off the main thread. */
     fun refreshIfDue(config: OutageConfig?, force: Boolean = false): CachedOutage {
         config ?: return CachedOutage(null, null, null)
@@ -48,7 +54,7 @@ class OutageRepository(context: Context) {
         val sameKey = prefs.getString(KEY_ID, null) == key(config)
         val last = prefs.getLong(KEY_ATTEMPT, 0L)
         val now = System.currentTimeMillis()
-        if (sameKey && !force && now - last in 0 until MIN_INTERVAL_MS) return cached(config)
+        if (sameKey && !force && now - last in 0 until intervalAfter(prefs.contains(KEY_ERROR))) return cached(config)
         val result = runCatching { OutageProviderChain.standard(fetcher).fetch(config.regionId, config.queue, LocalDate.now(KYIV)) }
             .getOrNull()
         val edit = prefs.edit().putLong(KEY_ATTEMPT, now).putString(KEY_ID, key(config))
@@ -82,6 +88,9 @@ class OutageRepository(context: Context) {
     companion object {
         private val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
         const val MIN_INTERVAL_MS = 10 * 60_000L
+        /** After a failed attempt the source is retried sooner: a dead source must not hide a fixed one for 10+ min. */
+        const val RETRY_AFTER_ERROR_MS = 60_000L
+        fun intervalAfter(lastFailed: Boolean) = if (lastFailed) RETRY_AFTER_ERROR_MS else MIN_INTERVAL_MS
         val DEFAULT_QUEUES = OutageRegions.STANDARD_QUEUES
         private const val KEY_ID = "id"
         private const val KEY_SCHEDULE = "schedule"

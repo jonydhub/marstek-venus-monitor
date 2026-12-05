@@ -185,7 +185,7 @@ object TelemetryRepository {
             ConnectionMode.DIRECT -> withContext(Dispatchers.IO) {
                 // Network schedule fetch (≤ once per 10 min) runs alongside the UDP poll instead of delaying it.
                 val cachedNow = outageRepo.cached(settings.outageConfig)
-                val outage = if (cachedNow.schedule != null || settings.outageConfig == null) {
+                val outage = if ((cachedNow.schedule != null && !outageRepo.expired()) || settings.outageConfig == null) {
                     backgroundScope.launch { runCatching { outageRepo.refreshIfDue(settings.outageConfig) } }
                     cachedNow
                 } else runCatching { outageRepo.refreshIfDue(settings.outageConfig) }.getOrNull()

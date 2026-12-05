@@ -305,6 +305,8 @@ class ScheduleActivity : Activity() {
         refreshButton.text = "Оновлюю…"
         refreshExtras(force = true)
         scope.launch {
+            // own schedule too: the telemetry refresh below fetches it now instead of after the 10-min pause
+            withContext(Dispatchers.IO) { runCatching { com.doloh.marstekwidget.data.OutageRepository(this@ScheduleActivity).expire() } }
             try { TelemetryRepository.refreshAndStore(this@ScheduleActivity) } finally {
                 refreshing = false
                 render()
