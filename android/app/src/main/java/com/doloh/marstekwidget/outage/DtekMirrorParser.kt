@@ -7,7 +7,9 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
- * DTEK schedules through the public mirror Baskerville42/outage-data-ua (MIT, refreshed ~every 5 min).
+ * DTEK schedules through the public mirror uapowerguardkit/outage-data-ua (MIT, refreshed ~every 5 min).
+ * The fork Baskerville42/outage-data-ua used first was deleted (~30.11.2026); the original is read through two hosts
+ * in turn ([URL_TEMPLATES]): raw.githubusercontent (fresh), then the jsDelivr CDN (lags up to ~2 h, other host).
  * Same rules as server dtekmirror.py (keep in sync).
  *
  * The DTEK sites (КЕМ, КРЕМ, ОЕМ, ДнЕМ) embed `DisconSchedule.fact` — hourly cells per group — and Kyiv region's
@@ -19,11 +21,30 @@ import java.time.format.DateTimeFormatter
  * «"data": []» = nothing published. A file the mirror could not refresh (`ok` false) is still used ([ok] = false).
  */
 object DtekMirrorParser {
-    const val URL_TEMPLATE = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/%s.json"
+    val URL_TEMPLATES = listOf(
+        "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/%s.json",
+        "https://cdn.jsdelivr.net/gh/uapowerguardkit/outage-data-ua@main/data/%s.json",
+    )
     private val iso = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
     private val stampFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 
-    fun urlFor(file: String) = URL_TEMPLATE.format(file)
+    fun urlFor(file: String) = URL_TEMPLATES.first().format(file)
+    fun urlsFor(file: String) = URL_TEMPLATES.map { it.format(file) }
+
+    /** The file from the first host that answers with a parsable mirror object; rethrows the last error. */
+    fun fetchText(fetcher: HttpFetcher, file: String): String {
+        var error: Exception? = null
+        for (url in urlsFor(file)) {
+            try {
+                val text = fetcher.fetchText(url)
+                parse(text) // reject a host that answers with an error page
+                return text
+            } catch (e: Exception) {
+                error = e
+            }
+        }
+        throw error ?: OutageSourceException("outage-data-ua unavailable")
+    }
 
     private val CELLS: Map<String, List<DaySlot>> = mapOf(
         "no" to listOf(DaySlot(0, 60)),

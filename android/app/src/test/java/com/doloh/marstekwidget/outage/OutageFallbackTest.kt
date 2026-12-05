@@ -168,6 +168,22 @@ class OutageFallbackTest {
     }
 
     @Test
+    fun mirrorOriginalRepoThenCdn() {
+        val hours = allYes().apply { put("20", "no") }
+        val urls = DtekMirrorParser.urlsFor("kyiv-region")
+        assertEquals(listOf(
+            "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json",
+            "https://cdn.jsdelivr.net/gh/uapowerguardkit/outage-data-ua@main/data/kyiv-region.json"), urls)
+        val fetcher = FakeFetcher(mapOf(
+            urls[0] to { HttpResponse(404, "404: Not Found", null, null) },
+            urls[1] to ok(mirror(mapOf("GPV2.1" to hours))),
+        ))
+        val result = OutageProviderChain.standard(fetcher).fetch("kyiv-region", "2.1", today)
+        assertEquals(OutageSourceKind.DTEK_MIRROR, result.schedule!!.source)
+        assertEquals(urls, fetcher.urls.take(2))
+    }
+
+    @Test
     fun secondSourceUsedWhenFirstFails() {
         val hours = allYes().apply { putAll(mapOf("21" to "no", "22" to "no")) }
         val fetcher = FakeFetcher(mapOf(

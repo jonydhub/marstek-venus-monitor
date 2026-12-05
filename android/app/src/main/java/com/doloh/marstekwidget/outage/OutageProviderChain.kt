@@ -23,7 +23,7 @@ class OfficialOutageProvider(private val fetcher: HttpFetcher) : OutageProvider 
     fun fetchFrom(source: OfficialSource, queue: String, today: LocalDate): OutageSchedule = when (source) {
         OfficialSource.Loe -> LoeParser.parseMenus(fetcher.fetchText(LoeParser.URL, "application/ld+json"), queue)
         is OfficialSource.Yasno -> YasnoParser.parse(fetcher.fetchText(source.url), queue)
-        is OfficialSource.DtekMirror -> DtekMirrorParser.schedule(fetcher.fetchText(source.url), source.offset, queue, today)
+        is OfficialSource.DtekMirror -> DtekMirrorParser.schedule(DtekMirrorParser.fetchText(fetcher, source.file), source.offset, queue, today)
         is OfficialSource.Oblenergo -> oblenergoDays(source.kind, today).toSchedule(source.kind, queue, today)
     }
 
@@ -37,7 +37,7 @@ class OfficialOutageProvider(private val fetcher: HttpFetcher) : OutageProvider 
             try {
                 val groups = when (source) {
                     is OfficialSource.Oblenergo -> oblenergoDays(source.kind, today).groups
-                    is OfficialSource.DtekMirror -> DtekMirrorParser.parse(fetcher.fetchText(source.url), source.offset).days.groups
+                    is OfficialSource.DtekMirror -> DtekMirrorParser.parse(DtekMirrorParser.fetchText(fetcher, source.file), source.offset).days.groups
                     else -> continue
                 }
                 if (groups.isNotEmpty()) return groups
