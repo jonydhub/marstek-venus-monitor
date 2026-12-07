@@ -1,5 +1,6 @@
 package com.doloh.marstekwidget.outage
 
+import com.doloh.marstekwidget.data.AndroidPngDecoder
 import java.time.LocalDate
 
 interface OutageProvider {
@@ -10,7 +11,11 @@ interface OutageProvider {
 }
 
 /** Every direct source of the region, in order ([OfficialSources.listFor]); the chain tries them one by one. */
-class OfficialOutageProvider(private val fetcher: HttpFetcher) : OutageProvider {
+class OfficialOutageProvider(
+    private val fetcher: HttpFetcher,
+    /** Zakarpattia's schedule PNGs; JVM tests pass an ImageIO decoder. */
+    private val pngDecoder: PngDecoder = AndroidPngDecoder,
+) : OutageProvider {
     override val tag = "official"
     override fun appliesTo(region: OutageRegion) = OfficialSources.listFor(region.id).isNotEmpty()
     fun tagFor(region: OutageRegion) = OfficialSources.forRegion(region.id)?.kind?.tag ?: tag
@@ -64,6 +69,7 @@ class OfficialOutageProvider(private val fetcher: HttpFetcher) : OutageProvider 
             } else listOf(page)
             OblenergoParsers.chernivtsi(pages)
         }
+        OutageSourceKind.ZAKARPATTIA -> ZakarpattiaSource.fetch(fetcher, pngDecoder, today)
         else -> throw OutageSourceException("not an oblenergo source: $kind")
     }
 
@@ -112,6 +118,7 @@ class OutageProviderChain(private val providers: List<OutageProvider>) {
     companion object {
         const val NO_SOURCE = "no schedule source for region"
 
-        fun standard(fetcher: HttpFetcher) = OutageProviderChain(listOf(OfficialOutageProvider(fetcher), UaOutagesProvider(fetcher)))
+        fun standard(fetcher: HttpFetcher, pngDecoder: PngDecoder = AndroidPngDecoder) =
+            OutageProviderChain(listOf(OfficialOutageProvider(fetcher, pngDecoder), UaOutagesProvider(fetcher)))
     }
 }

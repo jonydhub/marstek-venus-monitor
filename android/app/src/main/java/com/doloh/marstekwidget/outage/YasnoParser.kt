@@ -40,6 +40,7 @@ object OfficialSources {
         "poltava" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.POLTAVA))
         "zaporizhzhia" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.ZAPORIZHZHIA))
         "chernivtsi" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.CHERNIVTSI))
+        "zakarpattia" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.ZAKARPATTIA)) // PNG tables (ZakarpattiaParser)
         else -> emptyList()
     }
 

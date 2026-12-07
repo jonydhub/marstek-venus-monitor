@@ -5,7 +5,9 @@ import com.doloh.marstekwidget.outage.HttpCacheEntry
 import com.doloh.marstekwidget.outage.HttpFetcher
 import com.doloh.marstekwidget.outage.HttpResponse
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -26,6 +28,37 @@ class AndroidHttpFetcher(private val timeoutMs: Int = 15_000) : HttpFetcher {
         } finally {
             connection.disconnect()
         }
+    }
+
+    /** Raw body (schedule images), at most [MAX_BYTES]: a larger answer is an error, not read whole. */
+    override fun getBytes(url: String, headers: Map<String, String>): HttpResponse {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
+            connection.instanceFollowRedirects = true
+            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+            val code = connection.responseCode
+            val bytes = if (code == 200) connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > MAX_BYTES) throw IOException("body over $MAX_BYTES bytes")
+                }
+                out.toByteArray()
+            } else null
+            return HttpResponse(code, null, connection.getHeaderField("ETag"), connection.getHeaderField("Last-Modified"), bytes)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private companion object {
+        const val MAX_BYTES = 2 * 1024 * 1024
     }
 }
 
