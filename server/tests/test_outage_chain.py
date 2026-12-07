@@ -137,7 +137,8 @@ class BuildServiceTests(unittest.TestCase):
 
     def test_auto_direct_oblenergo_regions(self):
         for region, legacy in (("poltava", "poltavska-oblast"),
-                               ("zaporizhzhia", "zaporizka-oblast"), ("chernivtsi", "chernivetska-oblast")):
+                               ("zaporizhzhia", "zaporizka-oblast"), ("chernivtsi", "chernivetska-oblast"),
+                               ("zakarpattia", "zakarpatska-oblast")):
             names, service = self.names(MARSTEK_OUTAGE_REGION=legacy, MARSTEK_OUTAGE_QUEUE="1")
             self.assertEqual(names, [region, "ua-outages"])
             self.assertEqual(service.region, region)
@@ -171,6 +172,10 @@ class BuildServiceTests(unittest.TestCase):
                                     MARSTEK_OUTAGE_QUEUE="1.1")[0], ["yasno"])
         self.assertEqual(self.names(MARSTEK_OUTAGE_PROVIDER="poltava", MARSTEK_OUTAGE_REGION="poltava",
                                     MARSTEK_OUTAGE_QUEUE="1.1")[0], ["poltava"])
+        names, service = self.names(MARSTEK_OUTAGE_PROVIDER="zakarpattia", MARSTEK_OUTAGE_REGION="zakarpattia",
+                                    MARSTEK_OUTAGE_QUEUE="4.1")
+        self.assertEqual(names, ["zakarpattia"])
+        self.assertEqual([f.label for f in service.fetchers], ["Закарпаттяобленерго"])
 
     def test_off_and_unconfigured(self):
         self.assertIsInstance(self.names()[1], OffService)

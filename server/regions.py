@@ -1,7 +1,8 @@
 """Canonical outage regions (ids = hukpo/ua-outages RegionId) and the sources that cover each.
 
 `official`: direct sources we read ourselves, tried in order (loe, yasno, dtek-mirror, kharkiv-tg, kharkiv,
-poltava, zaporizhzhia, chernivtsi — see outage.py / yasno.py / dtekmirror.py / oblenergo.py); the next one is
+poltava, zaporizhzhia, chernivtsi, zakarpattia — see outage.py / yasno.py / dtekmirror.py / oblenergo.py /
+zakarpattia.py); the next one is
 used when the previous fails or has nothing published. `ua`: present in the ua-outages aggregate (gone since
 26.11.2026 — kept as the last fallback in case it returns).
 `aliases`: legacy region slugs from earlier configurations (e.g. lvivska-oblast), still accepted.
@@ -40,7 +41,7 @@ REGIONS = {
     "kirovohrad": _r("Кіровоградська область", "Кіровоградобленерго", ("kirovogradska-oblast",)),
     "lviv": _r("Львівська область", "Львівобленерго", ("lvivska-oblast",), "loe"),
     "ternopil": _r("Тернопільська область", "Тернопільобленерго", ("ternopilska-oblast",)),
-    "zakarpattia": _r("Закарпатська область", "Закарпаттяобленерго", ("zakarpatska-oblast",)),
+    "zakarpattia": _r("Закарпатська область", "Закарпаттяобленерго", ("zakarpatska-oblast",), "zakarpattia"),
     "ivano-frankivsk": _r("Івано-Франківська область", "Прикарпаттяобленерго", ("ivano-frankivska-oblast",)),
     "chernivtsi": _r("Чернівецька область", "Чернівціобленерго", ("chernivetska-oblast",), "chernivtsi",
                      queues=[str(n) for n in range(1, 13)]),

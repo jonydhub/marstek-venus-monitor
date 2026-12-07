@@ -31,12 +31,20 @@ class CachedJsonClient:
         self._cache = {}  # url -> {"data", "at", "etag", "last_modified"}
 
     def get(self, url):
+        return self._get(url, self.accept, "text" if self.as_text else "json")
+
+    def get_bytes(self, url, accept="*/*"):
+        """The raw body (images): same TTL cache and ETag / If-Modified-Since revalidation."""
+        return self._get(url, accept, "bytes")
+
+    def _get(self, url, accept, mode):
         with self.lock:
-            entry = self._cache.get(url)
+            key = (url, mode)
+            entry = self._cache.get(key)
             now = self.clock()
             if entry and now - entry["at"] < self.ttl:
                 return entry["data"]
-            headers = {"User-Agent": USER_AGENT, "Accept": self.accept}
+            headers = {"User-Agent": USER_AGENT, "Accept": accept}
             if entry and entry.get("etag"):
                 headers["If-None-Match"] = entry["etag"]
             if entry and entry.get("last_modified"):
@@ -54,8 +62,11 @@ class CachedJsonClient:
                 return entry["data"]
             if status != 200:
                 raise OSError(f"HTTP {status} from {url}")
-            text = body.decode("utf-8", errors="replace")
-            data = text if self.as_text else json.loads(text)
-            self._cache[url] = {"data": data, "at": now, "etag": lower.get("etag"),
+            if mode == "bytes":
+                data = bytes(body)
+            else:
+                text = body.decode("utf-8", errors="replace")
+                data = text if mode == "text" else json.loads(text)
+            self._cache[key] = {"data": data, "at": now, "etag": lower.get("etag"),
                                 "last_modified": lower.get("last-modified")}
             return data

@@ -36,6 +36,16 @@ Outage schedule data sources (read at runtime over public HTTP, not redistribute
    src/providers/posts.ts, src/providers/ua-text.ts, src/schedule.ts),
    Copyright (c) 2026 Pavlo Huk, MIT License — see the license text below.
 
+4a. Zakarpattiaoblenergo schedule images (server/zakarpattia.py + server/pngread.py,
+   android .../outage/ZakarpattiaParser.kt), read directly:
+   https://api-outage-zakarpat-energy.inneti.net/api/options (pw_gpv_image_today / _tomorrow PNGs).
+   Data belongs to PrAT "Zakarpattiaoblenergo". The image parser (grid from the table lines, cell
+   colours, the title date matched against the header's digit templates) is ported from
+   fastiuk/ukraine-energy-monitor — https://github.com/fastiuk/ukraine-energy-monitor
+   (src/ua_outages/providers/zakarpattia.py, providers/_image.py), Copyright (c) 2026 Yevhen Fastiuk,
+   MIT License — see the license text below. Pillow's bilinear resampling and RGB→L conversion are
+   reimplemented (no Pillow dependency) to reproduce that parser's results exactly.
+
 5. Windows app (windows/) bundles these third-party components in its PyInstaller build:
    - pystray — LGPL-3.0-or-later (https://github.com/moses-palmer/pystray). It is shipped unmodified as
      a separate Python package inside the bundle (_internal); you may replace it with your own build.
@@ -53,6 +63,23 @@ The server polls every source at most once per 10 minutes with conditional reque
 (ETag / If-Modified-Since) and an identifying User-Agent.
 
 MIT License (hukpo/ua-outages, Copyright (c) 2026 Pavlo Huk)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+MIT License (fastiuk/ukraine-energy-monitor, Copyright (c) 2026 Yevhen Fastiuk)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 associated documentation files (the "Software"), to deal in the Software without restriction, including

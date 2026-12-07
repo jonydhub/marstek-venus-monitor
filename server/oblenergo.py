@@ -419,4 +419,7 @@ class ChernivtsiFetcher(_DirectFetcher):
         return parse_chernivtsi(pages)
 
 
-DIRECT_FETCHERS = {cls.name: cls for cls in (KharkivTelegramFetcher, KharkivFetcher, PoltavaFetcher, ZaporizhzhiaFetcher, ChernivtsiFetcher)}
+from zakarpattia import ZakarpattiaFetcher  # noqa: E402  (PNG schedule tables, own module)
+
+DIRECT_FETCHERS = {cls.name: cls for cls in (KharkivTelegramFetcher, KharkivFetcher, PoltavaFetcher, ZaporizhzhiaFetcher,
+                                             ChernivtsiFetcher, ZakarpattiaFetcher)}
