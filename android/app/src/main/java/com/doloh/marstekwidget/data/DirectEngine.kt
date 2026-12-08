@@ -13,6 +13,8 @@ import com.doloh.marstekwidget.direct.HistoryMath
 import com.doloh.marstekwidget.direct.HistorySample
 import com.doloh.marstekwidget.direct.MarstekRpc
 import com.doloh.marstekwidget.direct.MarstekUdpClient
+import com.doloh.marstekwidget.direct.PollConfig
+import com.doloh.marstekwidget.direct.UdpTransport
 import com.doloh.marstekwidget.direct.RpcResult
 import com.doloh.marstekwidget.outage.KYIV
 import com.doloh.marstekwidget.outage.OutageStatusBuilder
@@ -63,7 +65,6 @@ class HistoryStore(context: Context) {
  * status JSON the server produces. State (capacity samples, last slow-method answers) survives restarts.
  */
 object DirectEngine {
-    private const val FULL_EVERY_MS = 60_000L
     /** Every poll is stored (the light hysteresis replays them); only near-duplicates from a widget + app poll are skipped. */
     private const val HISTORY_EVERY_S = 10.0
     private val lastAnswers = mutableMapOf<String, RpcResult.Ok>()
@@ -95,12 +96,12 @@ object DirectEngine {
     fun poll(context: Context, settings: AppSettings, cachedOutage: CachedOutage?): DirectPoll {
         val host = settings.deviceHost ?: return DirectPoll.Failed("Не вказано IP батареї")
         val nowMs = System.currentTimeMillis()
-        val full = nowMs - lastFullAt > FULL_EVERY_MS || lastAnswers.isEmpty()
+        val full = nowMs - lastFullAt > settings.poll.clamp().fullEveryMs || lastAnswers.isEmpty()
         val methods = if (full) DirectStatusComposer.POLL_METHODS else DirectStatusComposer.FAST_METHODS
         val results = linkedMapOf<String, com.doloh.marstekwidget.direct.RpcResult>()
         try {
             DatagramUdpTransport(host, settings.devicePort).use { transport ->
-                val client = MarstekUdpClient(transport, host, timeoutMs = 1500, attempts = 3, retryDelayMs = 0, minGapMs = 1000)
+                val client = newClient(transport, host, settings.poll)
                 methods.forEach { method -> results[method] = client.query(method) } // client paces ≥1 s (VenusE drops bursts)
             }
         } catch (e: Exception) {
@@ -226,10 +227,16 @@ object DirectEngine {
         return DirectPoll.Ok(root)
     }
 
+    private fun newClient(transport: UdpTransport, host: String, poll: PollConfig): MarstekUdpClient {
+        val p = poll.clamp()
+        return MarstekUdpClient(transport, host, timeoutMs = p.timeoutMs, attempts = p.attempts,
+            retryDelayMs = p.retryDelayMs.toLong(), minGapMs = p.minGapMs.toLong())
+    }
+
     /** «Перевірити з'єднання»: model via discovery + battery status. Blocking. */
-    fun probe(host: String, port: Int): Pair<DeviceInfo?, RpcResult> =
+    fun probe(host: String, port: Int, poll: PollConfig = PollConfig.DEFAULT): Pair<DeviceInfo?, RpcResult> =
         DatagramUdpTransport(host, port).use { transport ->
-            val client = MarstekUdpClient(transport, host, timeoutMs = 1500, attempts = 3, retryDelayMs = 0, minGapMs = 1000)
+            val client = newClient(transport, host, poll)
             val device = (client.query(MarstekRpc.DISCOVERY_METHOD) as? RpcResult.Ok)?.let { DeviceInfo.fromGetDevice(it, host, port) }
             device to client.query("Bat.GetStatus")
         }

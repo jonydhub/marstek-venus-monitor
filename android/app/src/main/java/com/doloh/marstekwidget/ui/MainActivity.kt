@@ -142,7 +142,7 @@ class MainActivity : Activity() {
     private var spec = ScreenLayoutSelector.specFor(0)
     private val settings: AppSettings get() = SettingsStore(this).load()
     private var statsButton: View? = null
-    private val refreshIntervalMs: Long get() = if (settings.mode == ConnectionMode.DIRECT) DIRECT_INTERVAL_MS else SERVER_INTERVAL_MS
+    private val refreshIntervalMs: Long get() = if (settings.mode == ConnectionMode.DIRECT) settings.poll.clamp().foregroundMs else SERVER_INTERVAL_MS
 
     /** Debug-only fixture showcase: no network refresh, no sign-in banner. Ignored in release builds. */
     private val showcase: Boolean
@@ -1098,7 +1098,6 @@ class MainActivity : Activity() {
 
     private companion object {
         /** Direct mode polls the battery like the server: every 15 s (a poll = up to 4 paced requests). */
-        const val DIRECT_INTERVAL_MS = 15_000L
         const val SERVER_INTERVAL_MS = 30_000L
         const val MAX_ALERT_ROWS = 4
         val BG = Color.rgb(7, 21, 34)

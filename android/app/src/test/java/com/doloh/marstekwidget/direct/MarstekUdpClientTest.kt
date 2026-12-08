@@ -81,4 +81,42 @@ class MarstekUdpClientTest {
         repeat(3) { assertTrue(client.query("Bat.GetStatus") is RpcResult.Ok) }
         assertEquals(listOf(65535, 1, 2), transport.sent.map { it.getInt("id") })
     }
+
+    @Test
+    fun attemptsBoundsTheNumberOfSends() {
+        for (n in listOf(1, 3, 6)) {
+            val transport = FakeTransport { _, _ -> emptyList() }
+            val client = MarstekUdpClient(transport, host = "192.0.2.150", timeoutMs = 5, attempts = n, retryDelayMs = 0)
+            assertEquals(RpcResult.NoResponse, client.query("Bat.GetStatus"))
+            assertEquals(n, transport.sent.size)
+        }
+    }
+
+    @Test
+    fun retryDelayIsAppliedBetweenAttemptsOnly() {
+        val times = mutableListOf<Long>()
+        val transport = object : UdpTransport {
+            override fun send(payload: ByteArray) { times += System.currentTimeMillis() }
+            override fun receive(timeoutMs: Int): Datagram? = null
+            override fun close() = Unit
+        }
+        val client = MarstekUdpClient(transport, host = "192.0.2.150", timeoutMs = 5, attempts = 3, retryDelayMs = 100)
+        client.query("Bat.GetStatus")
+        assertEquals(3, times.size)
+        assertTrue(times[1] - times[0] >= 95)
+        assertTrue(times[2] - times[1] >= 95)
+    }
+
+    @Test
+    fun timeoutIsPassedToTheTransportAndBounded() {
+        val seen = mutableListOf<Int>()
+        val transport = object : UdpTransport {
+            override fun send(payload: ByteArray) = Unit
+            override fun receive(timeoutMs: Int): Datagram? { seen += timeoutMs; return null }
+            override fun close() = Unit
+        }
+        MarstekUdpClient(transport, host = "192.0.2.150", timeoutMs = 700, attempts = 1, retryDelayMs = 0).query("Bat.GetStatus")
+        assertEquals(1, seen.size)
+        assertTrue(seen[0] in 1..700)
+    }
 }

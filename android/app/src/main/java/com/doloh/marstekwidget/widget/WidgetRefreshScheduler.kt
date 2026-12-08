@@ -8,6 +8,8 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.doloh.marstekwidget.settings.ConnectionMode
+import com.doloh.marstekwidget.settings.SettingsStore
 import java.util.concurrent.TimeUnit
 
 object WidgetRefreshScheduler {
@@ -16,7 +18,10 @@ object WidgetRefreshScheduler {
     private const val OUTAGE_WAKEUP_WORK = "marstek-outage-soon-check"
 
     fun ensurePeriodic(context: Context) {
-        val request = PeriodicWorkRequestBuilder<MarstekRefreshWorker>(15, TimeUnit.MINUTES)
+        val s = SettingsStore(context).load()
+        // direct mode: user-set period (≥ 15 min, WorkManager's minimum); server mode keeps 15 min
+        val minutes = if (s.mode == ConnectionMode.DIRECT) s.poll.clamp().backgroundMin.toLong() else 15L
+        val request = PeriodicWorkRequestBuilder<MarstekRefreshWorker>(minutes, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(

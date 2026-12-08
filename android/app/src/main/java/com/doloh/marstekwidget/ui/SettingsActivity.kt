@@ -33,6 +33,7 @@ import com.doloh.marstekwidget.data.TelemetryRepository
 import com.doloh.marstekwidget.direct.DeviceInfo
 import com.doloh.marstekwidget.direct.GridBypass
 import com.doloh.marstekwidget.direct.MarstekRpc
+import com.doloh.marstekwidget.direct.PollConfig
 import com.doloh.marstekwidget.direct.RpcResult
 import com.doloh.marstekwidget.direct.SubnetScanPlanner
 import com.doloh.marstekwidget.R
@@ -235,6 +236,8 @@ class SettingsActivity : Activity() {
         reserveCard.addView(ui.hint("Нижче цього заряду Venus не віддає енергію (типово ≈ 11–12 %; Open API його не повідомляє). " +
             "«Вистачить на…» рахує лише енергію понад цей поріг; на графіку — червона пунктирна лінія. 0 = до 0 %."))
         page.addView(reserveCard, ui.matchWrap(10))
+        pollCard = pollCard()
+        page.addView(pollCard, ui.matchWrap(10))
         if (!onboarding) page.addView(notificationsCard(), ui.matchWrap(10))
         if (!onboarding) page.addView(updatesCard(), ui.matchWrap(10))
         if (!onboarding && draft.mode == ConnectionMode.SERVER && draft.serverUrl != null) {
@@ -321,6 +324,64 @@ class SettingsActivity : Activity() {
             card.post { (card.parent?.parent?.parent as? ScrollView ?: findScroll(card))?.smoothScrollTo(0, card.top) }
         }
         return card
+    }
+
+    private lateinit var pollCard: LinearLayout
+    private val pollFields = mutableListOf<Triple<String, IntRange, EditText>>()
+
+    /** «Опитування станції»: direct mode only, collapsed by default; saved with the main «Зберегти». */
+    private fun pollCard(): LinearLayout {
+        val card = ui.card()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val header = ui.label("Опитування станції  ▸", 14f, Ui.TEXT, true)
+        header.setOnClickListener {
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            header.text = if (open) "Опитування станції  ▾" else "Опитування станції  ▸"
+        }
+        card.addView(header)
+        body.addView(ui.hint("Рідше і з паузами — менше навантаження на станцію."))
+        val p = draft.poll
+        val specs = listOf(
+            Triple("На екрані, с", PollConfig.FOREGROUND_S, p.foregroundS),
+            Triple("У фоні, хв", PollConfig.BACKGROUND_MIN, p.backgroundMin),
+            Triple("Очікування відповіді, мс", PollConfig.TIMEOUT_MS, p.timeoutMs),
+            Triple("Повторів без відповіді", PollConfig.RETRIES, p.retries),
+            Triple("Пауза перед повтором, мс", PollConfig.RETRY_DELAY_MS, p.retryDelayMs),
+            Triple("Мін. інтервал запитів, мс", PollConfig.MIN_GAP_MS, p.minGapMs),
+            Triple("Повний запит раз на, с", PollConfig.FULL_EVERY_S, p.fullEveryS),
+        )
+        pollFields.clear()
+        specs.chunked(2).forEach { pair ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { i, (label, range, value) ->
+                val edit = ui.field("", numeric = true).apply { setText(value.toString()) }
+                pollFields += Triple(label, range, edit)
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(ui.label("$label (${range.first}–${range.last})", 10f, Ui.MUTED, true).apply { setPadding(0, ui.dp(6), 0, 0); minLines = 2 })
+                    addView(edit)
+                }
+                row.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = ui.dp(8) })
+            }
+            body.addView(row)
+        }
+        body.addView(ui.button("Скинути до стандартних") {
+            val d = PollConfig.DEFAULT
+            listOf(d.foregroundS, d.backgroundMin, d.timeoutMs, d.retries, d.retryDelayMs, d.minGapMs, d.fullEveryS)
+                .forEachIndexed { i, v -> pollFields[i].third.setText(v.toString()) }
+        }, ui.matchWrap(8))
+        card.addView(body)
+        return card
+    }
+
+    /** Parses the form; null + error line when a field isn't a whole number. Out-of-range values are clamped. */
+    private fun readPoll(errors: MutableList<String>): PollConfig {
+        val v = pollFields.map { (label, _, edit) ->
+            edit.text.toString().trim().toIntOrNull().also { if (it == null) errors += "Опитування: «${label.substringBefore(',')}» — ціле число." }
+        }
+        if (v.any { it == null }) return draft.poll
+        return PollConfig(v[0]!!, v[1]!!, v[2]!!, v[3]!!, v[4]!!, v[5]!!, v[6]!!).clamp()
     }
 
     private lateinit var extraList: LinearLayout
@@ -554,6 +615,7 @@ class SettingsActivity : Activity() {
     private fun updatePanels() {
         directPanel.visibility = if (draft.mode == ConnectionMode.DIRECT) View.VISIBLE else View.GONE
         serverPanel.visibility = if (draft.mode == ConnectionMode.SERVER) View.VISIBLE else View.GONE
+        pollCard.visibility = if (draft.mode == ConnectionMode.DIRECT) View.VISIBLE else View.GONE
         tokenBox.visibility = if (draft.serverAuth == ServerAuth.BEARER) View.VISIBLE else View.GONE
         cfLogin.visibility = if (draft.serverAuth == ServerAuth.CF_ACCESS) View.VISIBLE else View.GONE
     }
@@ -683,7 +745,7 @@ class SettingsActivity : Activity() {
         directResult.setTextColor(Ui.MUTED)
         directResult.text = "Перевіряю $host:$port…"
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) { runCatching { DirectEngine.probe(host, port) } }
+            val outcome = withContext(Dispatchers.IO) { runCatching { DirectEngine.probe(host, port, draft.poll) } }
             val (device, battery) = outcome.getOrElse {
                 directResult.setTextColor(Ui.CORAL); directResult.text = "Мережна помилка: ${it.javaClass.simpleName}"; return@launch
             }
@@ -761,6 +823,7 @@ class SettingsActivity : Activity() {
         if (rated == null) errors += "Ємність батареї: 100–100000 Wh."
         val floor = floorEdit.text.toString().replace(',', '.').trim().ifEmpty { "11" }.toDoubleOrNull()?.takeIf { it in 0.0..50.0 }
         if (floor == null) errors += "Резерв розряду: 0–50 %."
+        if (draft.mode == ConnectionMode.DIRECT) next = next.copy(poll = readPoll(errors))
         if (errors.isNotEmpty()) {
             errorText.visibility = View.VISIBLE
             errorText.text = errors.joinToString("\n")

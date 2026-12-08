@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.doloh.marstekwidget.direct.GridBypass
 import com.doloh.marstekwidget.direct.MarstekRpc
+import com.doloh.marstekwidget.direct.PollConfig
 import com.doloh.marstekwidget.outage.OutageConfig
 import com.doloh.marstekwidget.outage.OutageRegions
 import java.security.KeyStore
@@ -38,6 +39,7 @@ data class AppSettings(
     val bypassLoadMode: String = GridBypass.AUTO,
     /** «Тиждень і статистика» explicit choice; null = follow the mode (on with a server, off in direct mode). */
     val weekStats: Boolean? = null,
+    val poll: PollConfig = PollConfig.DEFAULT,
 ) {
     /** Show «Світло за 7 днів» + «Статистика»: the explicit choice, else ON in SERVER mode, OFF in DIRECT mode. */
     val weekStatsEnabled: Boolean get() = weekStats ?: (mode == ConnectionMode.SERVER)
@@ -74,7 +76,21 @@ class SettingsStore(context: Context) {
         dischargeFloorPct = prefs.getFloat("battery.floor_pct", AppSettings.DEFAULT_DISCHARGE_FLOOR_PCT.toFloat()).toDouble(),
         bypassLoadMode = GridBypass.normalize(prefs.getString("light.bypass_load", null)),
         weekStats = if (prefs.contains(WEEK_STATS)) prefs.getBoolean(WEEK_STATS, false) else null,
+        poll = loadPoll(),
     )
+
+    private fun loadPoll(): PollConfig {
+        val d = PollConfig.DEFAULT
+        return PollConfig(
+            foregroundS = prefs.getInt("poll.foreground_s", d.foregroundS),
+            backgroundMin = prefs.getInt("poll.background_min", d.backgroundMin),
+            timeoutMs = prefs.getInt("poll.timeout_ms", d.timeoutMs),
+            retries = prefs.getInt("poll.retries", d.retries),
+            retryDelayMs = prefs.getInt("poll.retry_delay_ms", d.retryDelayMs),
+            minGapMs = prefs.getInt("poll.min_gap_ms", d.minGapMs),
+            fullEveryS = prefs.getInt("poll.full_every_s", d.fullEveryS),
+        ).clamp()
+    }
 
     fun save(s: AppSettings) {
         prefs.edit()
@@ -93,6 +109,13 @@ class SettingsStore(context: Context) {
             .putFloat("battery.detected_rated_wh", (s.detectedRatedWh ?: -1.0).toFloat())
             .putFloat("battery.floor_pct", s.dischargeFloorPct.toFloat())
             .putString("light.bypass_load", GridBypass.normalize(s.bypassLoadMode))
+            .putInt("poll.foreground_s", s.poll.clamp().foregroundS)
+            .putInt("poll.background_min", s.poll.clamp().backgroundMin)
+            .putInt("poll.timeout_ms", s.poll.clamp().timeoutMs)
+            .putInt("poll.retries", s.poll.clamp().retries)
+            .putInt("poll.retry_delay_ms", s.poll.clamp().retryDelayMs)
+            .putInt("poll.min_gap_ms", s.poll.clamp().minGapMs)
+            .putInt("poll.full_every_s", s.poll.clamp().fullEveryS)
             .also { e -> s.weekStats?.let { e.putBoolean(WEEK_STATS, it) } ?: e.remove(WEEK_STATS) }
             .apply()
     }
