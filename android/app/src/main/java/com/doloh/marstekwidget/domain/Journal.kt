@@ -141,7 +141,9 @@ object JournalDetector {
 
     fun clampThreshold(watts: Int): Int = watts.coerceIn(MIN_ANOMALY_DISCHARGE_W, MAX_ANOMALY_DISCHARGE_W)
 
-    fun step(previous: DetectorMemory?, obs: JournalObservation, nowMillis: Long, dischargeThresholdW: Int = DEFAULT_ANOMALY_DISCHARGE_W):
+    /** [connectionLostAfter]: direct mode raises it past the «Пропусків до «нема зв'язку»» tolerance. */
+    fun step(previous: DetectorMemory?, obs: JournalObservation, nowMillis: Long, dischargeThresholdW: Int = DEFAULT_ANOMALY_DISCHARGE_W,
+        connectionLostAfter: Int = CONNECTION_LOST_AFTER):
         Pair<List<JournalEvent>, DetectorMemory> {
         var m = previous ?: DetectorMemory()
         val events = mutableListOf<JournalEvent>()
@@ -151,7 +153,7 @@ object JournalDetector {
         if (!obs.ok) {
             val failures = m.failures + 1
             m = m.copy(failures = failures)
-            if (failures >= CONNECTION_LOST_AFTER && !m.connectionLost) {
+            if (failures >= connectionLostAfter && !m.connectionLost) {
                 add("connection_lost", JournalCategory.CONNECTION,
                     "Немає зв'язку з батареєю: $failures опитування поспіль без відповіді (стан світла невідомий)")
                 m = m.copy(connectionLost = true, lostAtMillis = nowMillis)

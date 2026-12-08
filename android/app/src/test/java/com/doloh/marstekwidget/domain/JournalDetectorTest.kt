@@ -46,6 +46,19 @@ class JournalDetectorTest {
     }
 
     @Test
+    fun missesWithinTheDirectToleranceAreNotALostConnection() {
+        var memory: DetectorMemory? = null
+        val kinds = mutableListOf<String>()
+        listOf(up(), down, down, down, down).forEachIndexed { i, o ->
+            val (events, m) = JournalDetector.step(memory, o, 1_000_000L + i * 30_000L, 2000, connectionLostAfter = 4)
+            if (i == 3) assertEquals(emptyList<String>(), kinds) // 3 misses: still within tolerance
+            kinds += events.map { it.kind }
+            memory = m
+        }
+        assertEquals(listOf("connection_lost"), kinds)
+    }
+
+    @Test
     fun unknownGridKeepsLastKnownState() {
         assertEquals(emptyList<String>(), run(up(), up(grid = GridState.UNKNOWN), up()).first.map { it.kind })
     }

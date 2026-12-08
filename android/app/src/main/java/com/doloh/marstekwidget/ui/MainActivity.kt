@@ -590,7 +590,8 @@ class MainActivity : Activity() {
         }
         page.addView(updatedText)
         page.addView(label(getString(R.string.main_read_only), 9f, DIM, false).apply { gravity = Gravity.CENTER })
-        page.addView(label(getString(R.string.main_refresh_note), 8f, DIM, false).apply {
+        val poll = SettingsStore(this).load().poll.clamp()
+        page.addView(label(getString(R.string.main_refresh_note, poll.foregroundS, poll.backgroundMin), 8f, DIM, false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, 0)
         })

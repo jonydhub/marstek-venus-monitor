@@ -340,7 +340,7 @@ class SettingsActivity : Activity() {
             header.text = if (open) "Опитування станції  ▾" else "Опитування станції  ▸"
         }
         card.addView(header)
-        body.addView(ui.hint("Рідше і з паузами — менше навантаження на станцію."))
+        body.addView(ui.hint("Рідше — менше навантаження. Повтори на деяких прошивках перезавантажують станцію."))
         val p = draft.poll
         val specs = listOf(
             Triple("На екрані, с", PollConfig.FOREGROUND_S, p.foregroundS),
@@ -350,6 +350,7 @@ class SettingsActivity : Activity() {
             Triple("Пауза перед повтором, мс", PollConfig.RETRY_DELAY_MS, p.retryDelayMs),
             Triple("Мін. інтервал запитів, мс", PollConfig.MIN_GAP_MS, p.minGapMs),
             Triple("Повний запит раз на, с", PollConfig.FULL_EVERY_S, p.fullEveryS),
+            Triple("Пропусків до «нема зв'язку»", PollConfig.MISSES, p.missesBeforeOffline),
         )
         pollFields.clear()
         specs.chunked(2).forEach { pair ->
@@ -368,7 +369,7 @@ class SettingsActivity : Activity() {
         }
         body.addView(ui.button("Скинути до стандартних") {
             val d = PollConfig.DEFAULT
-            listOf(d.foregroundS, d.backgroundMin, d.timeoutMs, d.retries, d.retryDelayMs, d.minGapMs, d.fullEveryS)
+            listOf(d.foregroundS, d.backgroundMin, d.timeoutMs, d.retries, d.retryDelayMs, d.minGapMs, d.fullEveryS, d.missesBeforeOffline)
                 .forEachIndexed { i, v -> pollFields[i].third.setText(v.toString()) }
         }, ui.matchWrap(8))
         card.addView(body)
@@ -381,7 +382,7 @@ class SettingsActivity : Activity() {
             edit.text.toString().trim().toIntOrNull().also { if (it == null) errors += "Опитування: «${label.substringBefore(',')}» — ціле число." }
         }
         if (v.any { it == null }) return draft.poll
-        return PollConfig(v[0]!!, v[1]!!, v[2]!!, v[3]!!, v[4]!!, v[5]!!, v[6]!!).clamp()
+        return PollConfig(v[0]!!, v[1]!!, v[2]!!, v[3]!!, v[4]!!, v[5]!!, v[6]!!, v[7]!!).clamp()
     }
 
     private lateinit var extraList: LinearLayout

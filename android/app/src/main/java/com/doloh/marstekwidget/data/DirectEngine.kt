@@ -13,6 +13,7 @@ import com.doloh.marstekwidget.direct.HistoryMath
 import com.doloh.marstekwidget.direct.HistorySample
 import com.doloh.marstekwidget.direct.MarstekRpc
 import com.doloh.marstekwidget.direct.MarstekUdpClient
+import com.doloh.marstekwidget.direct.MissTolerance
 import com.doloh.marstekwidget.direct.PollConfig
 import com.doloh.marstekwidget.direct.UdpTransport
 import com.doloh.marstekwidget.direct.RpcResult
@@ -70,26 +71,65 @@ object DirectEngine {
     private val lastAnswers = mutableMapOf<String, RpcResult.Ok>()
     private var lastFullAt = 0L
     private var lastHistoryTs = 0.0
+    /** Last UDP send/answer of any poll: the next poll (new socket) still keeps the min gap after it. */
+    private var lastExchangeAt = 0L
 
     private val CHART_KINDS = setOf("light_lost", "light_returned", "charging_started", "charged_full", "anomaly_overload_trip")
 
     /** Journal: feed one poll into the detector, persist new events, notify anomalies. Never breaks telemetry. */
-    private fun journal(context: Context, obs: JournalObservation, nowMs: Long) {
+    private fun journal(context: Context, obs: JournalObservation, nowMs: Long, poll: PollConfig) {
         runCatching {
             val store = JournalStore(context)
             val threshold = WidgetPreferences(context).anomalyThresholdWatts()
-            val (events, memory) = JournalDetector.step(store.memory(), obs, nowMs, threshold)
+            val lostAfter = MissTolerance.journalLostAfter(poll.clamp().missesBeforeOffline, JournalDetector.CONNECTION_LOST_AFTER)
+            val (events, memory) = JournalDetector.step(store.memory(), obs, nowMs, threshold, lostAfter)
             store.saveMemory(memory)
             store.append(events, nowMs)
             AlertNotifier.notifyJournal(context, events)
         }
     }
 
-    private fun failed(context: Context, message: String, nowMs: Long): DirectPoll.Failed {
+    private const val KEY_MISSES = "poll_misses"
+    private const val KEY_FIRST_MISS_AT = "poll_first_miss_at"
+    private const val KEY_LAST_GOOD = "last_good_root"
+    private const val KEY_LAST_GOOD_AT = "last_good_at"
+    private const val KEY_LAST_GOOD_DEVICE = "last_good_device"
+
+    private fun deviceKey(settings: AppSettings) = "${settings.deviceHost}:${settings.devicePort}"
+
+    /**
+     * A poll without an answer. Within «Пропусків до «нема зв'язку»» the last good status (persisted, so a widget
+     * run after process death has it too) is returned unchanged — its collected_at shows the real age — plus a
+     * `stale` block; after that, or when it is too old, the poll fails.
+     */
+    private fun failed(context: Context, settings: AppSettings, message: String, nowMs: Long): DirectPoll {
         // A poll without an answer is kept as a bare marker: it breaks the light-return run (GridHysteresis).
         runCatching { HistoryStore(context).append(HistorySample(nowMs / 1000.0, null, null, null, null, null, null, null)) }
-        journal(context, JournalObservation(ok = false), nowMs)
+        val poll = settings.poll.clamp()
+        journal(context, JournalObservation(ok = false), nowMs, poll)
+        val prefs = prefs(context)
+        val misses = prefs.getInt(KEY_MISSES, 0) + 1
+        val firstMissAt = if (misses == 1) nowMs else prefs.getLong(KEY_FIRST_MISS_AT, nowMs)
+        prefs.edit().putInt(KEY_MISSES, misses).putLong(KEY_FIRST_MISS_AT, firstMissAt).commit()
+        val lastGoodAt = prefs.getLong(KEY_LAST_GOOD_AT, 0L).takeIf { prefs.getString(KEY_LAST_GOOD_DEVICE, null) == deviceKey(settings) }
+        if (MissTolerance.useLastGood(misses, poll.missesBeforeOffline, lastGoodAt, nowMs, poll.backgroundMin)) {
+            val root = runCatching { JSONObject(prefs.getString(KEY_LAST_GOOD, null)!!) }.getOrNull()
+            if (root != null) {
+                root.put("stale", JSONObject().put("misses", misses).put("since", Instant.ofEpochMilli(firstMissAt).toString()).put("error", message))
+                return DirectPoll.Ok(root)
+            }
+        }
         return DirectPoll.Failed(message)
+    }
+
+    private fun rememberGood(context: Context, settings: AppSettings, root: JSONObject, nowMs: Long) {
+        prefs(context).edit()
+            .putInt(KEY_MISSES, 0)
+            .remove(KEY_FIRST_MISS_AT)
+            .putString(KEY_LAST_GOOD, root.toString())
+            .putLong(KEY_LAST_GOOD_AT, nowMs)
+            .putString(KEY_LAST_GOOD_DEVICE, deviceKey(settings))
+            .commit()
     }
 
     @Synchronized
@@ -102,13 +142,21 @@ object DirectEngine {
         try {
             DatagramUdpTransport(host, settings.devicePort).use { transport ->
                 val client = newClient(transport, host, settings.poll)
-                methods.forEach { method -> results[method] = client.query(method) } // client paces ≥1 s (VenusE drops bursts)
+                try {
+                    for (method in methods) {
+                        results[method] = client.query(method) // client paces ≥ min gap (VenusE drops bursts)
+                        // No battery answer = failed poll anyway: don't load a station that is not answering.
+                        if (method == "Bat.GetStatus" && results[method] !is RpcResult.Ok) break
+                    }
+                } finally {
+                    lastExchangeAt = client.lastActivity
+                }
             }
         } catch (e: Exception) {
-            return failed(context, "Мережа недоступна: ${e.javaClass.simpleName}", nowMs)
+            return failed(context, settings, "Мережа недоступна: ${e.javaClass.simpleName}", nowMs)
         }
         if (results["Bat.GetStatus"] !is RpcResult.Ok) {
-            return failed(context, "Батарея не відповідає ($host:${settings.devicePort})", nowMs)
+            return failed(context, settings, "Батарея не відповідає ($host:${settings.devicePort})", nowMs)
         }
         if (full) lastFullAt = nowMs
         results.forEach { (m, r) -> if (r is RpcResult.Ok) lastAnswers[m] = r }
@@ -210,7 +258,7 @@ object DirectEngine {
             returnBasis = tracker.confirmedBy.takeIf { signal.returnedAt != null },
             overloadTripW = signal.tripW,
             mode = mode,
-        ), nowMs)
+        ), nowMs, settings.poll)
         val chart = runCatching {
             JournalStore(context).events(200).filter { it.kind in CHART_KINDS && it.tsMillis >= nowMs - 24 * 3600_000L }
                 .sortedBy { it.tsMillis }.map { it.tsMillis to it.kind }
@@ -224,13 +272,15 @@ object DirectEngine {
             results, flow, outage, insights, Instant.ofEpochMilli(nowMs).toString(), settings.deviceModel,
             fallbackRatedWh = settings.ratedCapacityWh,
         )
+        runCatching { rememberGood(context, settings, root, nowMs) }
         return DirectPoll.Ok(root)
     }
 
     private fun newClient(transport: UdpTransport, host: String, poll: PollConfig): MarstekUdpClient {
         val p = poll.clamp()
         return MarstekUdpClient(transport, host, timeoutMs = p.timeoutMs, attempts = p.attempts,
-            retryDelayMs = p.retryDelayMs.toLong(), minGapMs = p.minGapMs.toLong())
+            retryDelayMs = p.retryDelayMs.toLong(), minGapMs = p.minGapMs.toLong(), // retries: new id, ≥ 1 s pause
+            lastActivityAt = lastExchangeAt)
     }
 
     /** «Перевірити з'єднання»: model via discovery + battery status. Blocking. */

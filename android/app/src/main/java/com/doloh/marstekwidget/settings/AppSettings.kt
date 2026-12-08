@@ -81,7 +81,7 @@ class SettingsStore(context: Context) {
 
     private fun loadPoll(): PollConfig {
         val d = PollConfig.DEFAULT
-        return PollConfig(
+        val stored = PollConfig(
             foregroundS = prefs.getInt("poll.foreground_s", d.foregroundS),
             backgroundMin = prefs.getInt("poll.background_min", d.backgroundMin),
             timeoutMs = prefs.getInt("poll.timeout_ms", d.timeoutMs),
@@ -89,7 +89,15 @@ class SettingsStore(context: Context) {
             retryDelayMs = prefs.getInt("poll.retry_delay_ms", d.retryDelayMs),
             minGapMs = prefs.getInt("poll.min_gap_ms", d.minGapMs),
             fullEveryS = prefs.getInt("poll.full_every_s", d.fullEveryS),
-        ).clamp()
+            missesBeforeOffline = prefs.getInt("poll.misses_before_offline", d.missesBeforeOffline),
+        )
+        val schema = prefs.getInt(POLL_SCHEMA, 0)
+        if (schema >= PollConfig.SCHEMA) return stored.clamp()
+        val migrated = PollConfig.migrate(schema, stored).clamp()
+        prefs.edit().putInt(POLL_SCHEMA, PollConfig.SCHEMA)
+            .also { e -> if (prefs.contains("poll.timeout_ms")) e.putInt("poll.timeout_ms", migrated.timeoutMs).putInt("poll.retries", migrated.retries) }
+            .apply()
+        return migrated
     }
 
     fun save(s: AppSettings) {
@@ -116,6 +124,8 @@ class SettingsStore(context: Context) {
             .putInt("poll.retry_delay_ms", s.poll.clamp().retryDelayMs)
             .putInt("poll.min_gap_ms", s.poll.clamp().minGapMs)
             .putInt("poll.full_every_s", s.poll.clamp().fullEveryS)
+            .putInt("poll.misses_before_offline", s.poll.clamp().missesBeforeOffline)
+            .putInt(POLL_SCHEMA, PollConfig.SCHEMA)
             .also { e -> s.weekStats?.let { e.putBoolean(WEEK_STATS, it) } ?: e.remove(WEEK_STATS) }
             .apply()
     }
@@ -130,6 +140,7 @@ class SettingsStore(context: Context) {
     private companion object {
         const val PREFS = "marstek_settings"
         const val WEEK_STATS = "ui.week_stats"
+        const val POLL_SCHEMA = "poll.schema"
     }
 }
 

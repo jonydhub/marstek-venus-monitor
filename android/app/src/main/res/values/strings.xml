@@ -130,7 +130,7 @@
     <string name="main_intro">Моніторинг батареї Marstek · лише читання.</string>
     <string name="main_sign_in">Увійти через Cloudflare Access</string>
     <string name="main_refresh">Оновити показники</string>
-    <string name="main_refresh_note">На екрані — кожні 15 с напряму (30 с через сервер; сервер опитує батарею кожні 15 с), ↻ — оновити зараз; віджети оновлюються приблизно кожні 15 хв і лише в домашній мережі в режимі «Напряму». Android може відкласти фонове оновлення.</string>
+    <string name="main_refresh_note">На екрані — кожні %1$d с напряму (30 с через сервер; сервер опитує батарею кожні 15 с), ↻ — оновити зараз; віджети оновлюються приблизно кожні %2$d хв напряму (15 хв через сервер) і лише в домашній мережі в режимі «Напряму». Android може відкласти фонове оновлення.</string>
     <string name="main_open_web_dashboard">Відкрити веб-дашборд сервера</string>
     <string name="main_dashboard_loading">Оновлюю телеметрію…</string>
     <string name="main_dashboard_error">Не вдалося оновити · показано останні збережені дані</string>
