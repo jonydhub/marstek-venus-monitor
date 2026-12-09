@@ -180,23 +180,37 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
             if power_w == 0.0:
                 result["reason"] = "soc_step_guard"
         else:
-            if len(recent) < 2:
-                return result
-            duration = recent[-1][0] - recent[0][0]
-            result["window_seconds"] = round(duration)
-            if duration < BATTERY_RATE_MIN_SECONDS:
-                return result
-            origin = recent[0][0]
-            xs = [t - origin for t, _ in recent]
-            ys = [energy for _, energy in recent]
-            mean_x = sum(xs) / len(xs)
-            mean_y = sum(ys) / len(ys)
-            variance = sum((x - mean_x) ** 2 for x in xs)
-            if variance <= 0:
-                result["reason"] = "insufficient_time_span"
-                return result
-            slope_wh_per_second = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / variance
-            power_w = slope_wh_per_second * 3600.0
+            flat_trend = (len(trend) >= 2 and trend[-1][0] - trend[0][0] >= BATTERY_RATE_MIN_SECONDS
+                          and all(abs(energy - trend[-1][1]) <= 0.5 for _, energy in trend))
+            try:
+                rated_f = float(rated_capacity_wh)
+                full = rated_f > 0 and float(battery_capacity_wh) >= rated_f - rated_f / 200.0
+            except (TypeError, ValueError):
+                full = False
+            if len(recent) < 2 or recent[-1][0] - recent[0][0] < BATTERY_RATE_MIN_SECONDS:
+                # Few fresh samples (client was idle): a flat bat_capacity over the 30-min trend window, or a full
+                # battery with no AC flow, is idle rather than «unknown» for minutes (Android: same rule).
+                if not (flat_trend or full):
+                    if len(recent) >= 2:
+                        result["window_seconds"] = round(recent[-1][0] - recent[0][0])
+                    return result
+                result.update({"sample_count": len(trend), "window_seconds": round(newest - trend[0][0]),
+                               "reason": "flat_trend" if flat_trend else "battery_full"})
+                power_w = 0.0
+            else:
+                duration = recent[-1][0] - recent[0][0]
+                result["window_seconds"] = round(duration)
+                origin = recent[0][0]
+                xs = [t - origin for t, _ in recent]
+                ys = [energy for _, energy in recent]
+                mean_x = sum(xs) / len(xs)
+                mean_y = sum(ys) / len(ys)
+                variance = sum((x - mean_x) ** 2 for x in xs)
+                if variance <= 0:
+                    result["reason"] = "insufficient_time_span"
+                    return result
+                slope_wh_per_second = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / variance
+                power_w = slope_wh_per_second * 3600.0
     if not math.isfinite(power_w):
         result["reason"] = "invalid_rate"
         return result

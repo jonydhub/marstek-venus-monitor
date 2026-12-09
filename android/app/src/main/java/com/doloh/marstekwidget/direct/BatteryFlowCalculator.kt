@@ -118,10 +118,22 @@ object BatteryFlowCalculator {
                 }
                 if (power == 0.0) base = base.copy(reason = "soc_step_guard")
             } else {
-                if (recent.size < 2) return empty.copy(sampleCount = recent.size)
+                // Few fresh samples (app was idle): a flat bat_capacity over the 30-min trend window, or a full battery
+                // with no AC flow, is idle — not «Стан невідомий» for minutes after opening (server: _flat_or_full).
+                val flatTrend = trend.size >= 2 && trend.last().t - trend.first().t >= MIN_SECONDS &&
+                    trend.all { abs(it.wh - trend.last().wh) <= 0.5 }
+                val full = ratedCapacityWh != null && ratedCapacityWh > 0 && batteryCapacityWh != null &&
+                    batteryCapacityWh >= ratedCapacityWh - ratedCapacityWh / 200.0
+                if (recent.size < 2 || recent.last().t - recent.first().t < MIN_SECONDS) {
+                    if (flatTrend || full) {
+                        base = empty.copy(sampleCount = trend.size, windowSeconds = (newest - trend.first().t).roundToLong(),
+                            reason = if (flatTrend) "flat_trend" else "battery_full")
+                        power = 0.0
+                    } else if (recent.size < 2) return empty.copy(sampleCount = recent.size)
+                    else return empty.copy(sampleCount = recent.size, windowSeconds = (recent.last().t - recent.first().t).roundToLong())
+                } else {
                 val duration = recent.last().t - recent.first().t
                 base = empty.copy(sampleCount = recent.size, windowSeconds = duration.roundToLong())
-                if (duration < MIN_SECONDS) return base
                 val origin = recent.first().t
                 val xs = recent.map { it.t - origin }
                 val ys = recent.map { it.wh }
@@ -131,6 +143,7 @@ object BatteryFlowCalculator {
                 if (variance <= 0.0) return base.copy(reason = "insufficient_time_span")
                 val slope = xs.indices.sumOf { (xs[it] - meanX) * (ys[it] - meanY) } / variance
                 power = slope * 3600.0
+                }
             }
         }
         if (!power.isFinite()) return base.copy(reason = "invalid_rate")
