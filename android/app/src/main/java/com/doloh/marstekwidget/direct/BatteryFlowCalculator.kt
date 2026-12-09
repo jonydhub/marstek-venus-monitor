@@ -40,7 +40,7 @@ data class BatteryFlow(
  *
  * Sign convention of ES.GetStatus on a Venus E (verified on fw 148): `ongrid_power` < 0 = grid → battery
  * (charging; the 99→100 % standby top-up reads ≈ −1195 W), > 0 = battery output to the grid-side port;
- * `offgrid_power` = backup-output draw (battery output). Both ≈ 0 → estimate from bat_capacity, which a Venus E
+ * `offgrid_power` = backup-output draw (battery output only without the grid — see [measuredAc]). Both ≈ 0 → estimate from bat_capacity, which a Venus E
  * reports in whole SOC steps (rated/100 ≈ 51 Wh): one step is not a trend — a quantized series needs ≥ 2 steps
  * in the same direction within [TREND_WINDOW_SECONDS], otherwise idle («soc_step_guard»).
  */
@@ -51,12 +51,25 @@ object BatteryFlowCalculator {
     const val DEADBAND_W = 10.0
     const val MEASURED_MIN_W = 10.0
 
-    /** + = charging, − = discharging; null when neither AC port shows a flow. */
-    fun measuredPower(ongridW: Double?, offgridW: Double?): Double? {
+    /** + = charging, − = discharging; null when neither AC port shows a flow. See [measuredAc]. */
+    fun measuredPower(ongridW: Double?, offgridW: Double?, bypassActive: Boolean = false): Double? =
+        measuredAc(ongridW, offgridW, bypassActive).first
+
+    /**
+     * Battery power from the AC ports and whether the backup draw was left out as UPS pass-through.
+     * The backup draw is battery output ONLY without the grid: while the grid charges the battery
+     * (`ongrid` < [GridHysteresis.GRID_CHARGE_W], −50 W) or the bypass is known active ([bypassActive] = the light
+     * tracker's bypass_now) the station feeds the backup port from the grid and cannot discharge at the same time
+     * (Venus E 3.0 field report: −500 W + 1500 W backup showed «Розряджається 1 кВт» while charging at 500 W).
+     * Same rules as server history.ac_battery_power (keep in sync).
+     */
+    fun measuredAc(ongridW: Double?, offgridW: Double?, bypassActive: Boolean = false): Pair<Double?, Boolean> {
         val ongrid = ongridW?.takeIf { it.isFinite() && abs(it) >= MEASURED_MIN_W } ?: 0.0
-        val offgrid = offgridW?.takeIf { it.isFinite() && it >= MEASURED_MIN_W } ?: 0.0 // negative = noise, not a load
-        if (ongrid == 0.0 && offgrid == 0.0) return null
-        return -ongrid - offgrid
+        var offgrid = offgridW?.takeIf { it.isFinite() && it >= MEASURED_MIN_W } ?: 0.0 // negative = noise, not a load
+        val passthrough = offgrid != 0.0 && (ongrid < GridHysteresis.GRID_CHARGE_W || bypassActive)
+        if (passthrough) offgrid = 0.0
+        if (ongrid == 0.0 && offgrid == 0.0) return null to passthrough
+        return (-ongrid - offgrid) to passthrough
     }
 
     private fun quantizedSteps(samples: List<CapacitySample>, ratedWh: Double?): List<Pair<Double, Double>>? {
@@ -70,16 +83,17 @@ object BatteryFlowCalculator {
 
     fun calculate(
         samples: List<CapacitySample>, batteryCapacityWh: Double?, ratedCapacityWh: Double?,
-        ongridW: Double? = null, offgridW: Double? = null,
+        ongridW: Double? = null, offgridW: Double? = null, bypassActive: Boolean = false,
     ): BatteryFlow {
         val clean = samples.filter { it.t.isFinite() && it.wh.isFinite() }
         val empty = BatteryFlow(false, null, "unknown", 0, 0, "collecting_samples", null, null)
-        val measured = measuredPower(ongridW, offgridW)
+        val (measured, passthrough) = measuredAc(ongridW, offgridW, bypassActive)
         var base: BatteryFlow
         var power: Double
         if (measured != null) {
             power = measured
-            base = empty.copy(sampleCount = clean.size, estimated = false, method = "measured_ac_power")
+            base = empty.copy(sampleCount = clean.size, estimated = false,
+                method = if (passthrough) "measured_ac_power_bypass" else "measured_ac_power")
         } else {
             if (clean.isEmpty()) return empty
             val newest = clean.last().t

@@ -178,13 +178,27 @@ object DirectEngine {
         saveSamples(context, trimmed)
         val offgrid = PowerFields.read(es, "offgrid_power")
         val ongrid = PowerFields.read(es, "ongrid_power")
-        val flow = BatteryFlowCalculator.calculate(trimmed, capacity, ratedForEta, ongridW = ongrid, offgridW = offgrid)
 
         val history = HistoryStore(context)
+        val before = runCatching { history.rows(nowS) }.getOrDefault(emptyList())
+        // Light only from the backup output, through the hysteresis (GridHysteresis, same rules as the server):
+        // lost at once, back only on grid charging or ≥ 5 min without load; no ES answer = unknown, never «off».
+        // UPS bypass (some firmwares report the backup load while the grid feeds it): setting + learned flag per device.
+        // Runs BEFORE the flow: a backup draw the bypass passes through from the grid is not battery output.
+        val bypassMode = GridBypass.normalize(settings.bypassLoadMode)
+        val bypass = GridBypass(bypassMode, bypassMode != GridBypass.NO && bypassSeen(context, host, settings.devicePort))
+        val points = HistoryMath.gridPoints(before).let {
+            if (it.lastOrNull()?.ts == nowS) it
+            else it + GridPoint(nowS, if (es != null) offgrid else null, if (es != null) ongrid else null, capacity)
+        }
+        val (tracker, signal) = GridHysteresis.replay(points, settings.backupThresholdW, HistoryMath.CONFIRM_GAP_SECONDS, bypass)
+        if (bypassMode == GridBypass.AUTO && tracker.bypassLoadSeen && !bypass.seen) rememberBypassSeen(context, host, settings.devicePort)
+        val flow = BatteryFlowCalculator.calculate(trimmed, capacity, ratedForEta, ongridW = ongrid, offgridW = offgrid,
+            bypassActive = es != null && tracker.bypassActive && tracker.state == "on")
+
         val socValue = bat.optDouble("soc", Double.NaN).takeIf(Double::isFinite)
         val sample = HistorySample(nowS, socValue?.toInt(), capacity, flow.powerW.takeIf { flow.available }, flow.direction,
             if (es != null) offgrid else null, if (es != null) ongrid else null, bat.optDouble("bat_temp", Double.NaN).takeIf(Double::isFinite))
-        val before = runCatching { history.rows(nowS) }.getOrDefault(emptyList())
         var rows = before
         if (nowS - lastHistoryTs >= HISTORY_EVERY_S) {
             lastHistoryTs = nowS
@@ -197,16 +211,6 @@ object DirectEngine {
             }
         }
         val measured = HistoryMath.measuredBackupLoad(rows, nowS, settings.backupThresholdW)
-        // Light only from the backup output, through the hysteresis (GridHysteresis, same rules as the server):
-        // lost at once, back only on grid charging or ≥ 5 min without load; no ES answer = unknown, never «off».
-        // UPS bypass (some firmwares report the backup load while the grid feeds it): setting + learned flag per device.
-        val bypassMode = GridBypass.normalize(settings.bypassLoadMode)
-        val bypass = GridBypass(bypassMode, bypassMode != GridBypass.NO && bypassSeen(context, host, settings.devicePort))
-        val points = HistoryMath.gridPoints(rows).let {
-            if (it.lastOrNull()?.ts == nowS) it else it + GridPoint(nowS, sample.offgridW, sample.ongridW, sample.batWh)
-        }
-        val (tracker, signal) = GridHysteresis.replay(points, settings.backupThresholdW, HistoryMath.CONFIRM_GAP_SECONDS, bypass)
-        if (bypassMode == GridBypass.AUTO && tracker.bypassLoadSeen && !bypass.seen) rememberBypassSeen(context, host, settings.devicePort)
         val grid = if (es == null) "unknown" else tracker.state ?: "unknown"
         val smoothed = if (grid == "off") HistoryMath.smoothedBackupLoad(rows, nowS, tracker.offSince) else null
         fun iso(t: Double?) = t?.let { Instant.ofEpochMilli((it * 1000).toLong()).atZone(KYIV).toOffsetDateTime().withNano(0).toString() }

@@ -68,7 +68,6 @@ object HistoryMath {
     const val SOC_MAX_POINTS = 48
     const val STANDBY_MAX_INTERVAL_SECONDS = 6 * 3600.0
     const val SMOOTH_WINDOW_SECONDS = 600.0
-    const val MEASURED_MIN_W = 10.0
     /** Run continuity for the idle rule: 15 s foreground polls (2.5 × 15 s → 120 s); background polls are too sparse
      * for it, so after an outage in the background only grid charging confirms the light. */
     val CONFIRM_GAP_SECONDS = GridHysteresis.confirmGapSeconds(15.0)
@@ -140,11 +139,13 @@ object HistoryMath {
         GridHysteresis.timeline(gridPoints(rows), start, now, thresholdW, confirmGap, MAX_GAP_SECONDS, bypass)
 
     /** Battery power from the AC ports (+ charging, − discharging), or null when both read ~0 (no measured flow). */
-    private fun measuredBatteryW(row: HistorySample): Double? {
-        val ongrid = row.ongridW?.takeIf { it.isFinite() && abs(it) >= MEASURED_MIN_W } ?: 0.0
-        val offgrid = row.offgridW?.takeIf { it.isFinite() && it >= MEASURED_MIN_W } ?: 0.0
-        if (ongrid == 0.0 && offgrid == 0.0) return null
-        return -ongrid - offgrid
+    /** Same rules as the live flow ([BatteryFlowCalculator.measuredAc]); a backup draw the live poll did NOT count as
+     *  discharge (stored flowDir idle / charging) was the UPS pass-through and is left out (server _measured_battery_w). */
+    internal fun measuredBatteryW(row: HistorySample): Double? {
+        val power = BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW)
+        if (power != null && power < 0 && (row.flowDir == "idle" || row.flowDir == "charging"))
+            return BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW, bypassActive = true)
+        return power
     }
 
     /** Since local midnight: charging / discharging / no-light seconds, energy in/out and the light timeline. */

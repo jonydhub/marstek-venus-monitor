@@ -25,7 +25,7 @@ import gridstate
 import report as report_module
 from sufficiency import from_status as sufficiency_from_status
 from history import (day_starts, week_light, stats as history_stats, counters as history_counters, LOAD_STATS_WINDOW_SECONDS, HistoryStore, backup_load_stats, compute_insights,
-                     measured_backup_load, smoothed_backup_load)
+                     measured_backup_load, smoothed_backup_load, ac_battery_power)
 from outage import build_outage_service
 from netcache import CachedJsonClient
 from regions import build_region_catalog
@@ -86,19 +86,14 @@ def _optional_float(value):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 
-def _signed_ac_battery_power(ongrid_w, offgrid_w):
+def _signed_ac_battery_power(ongrid_w, offgrid_w, bypass_active=False):
     """Battery power from the measured AC ports (+ = charging, − = discharging), or None if both idle.
 
-    Sign convention of ES.GetStatus on a Venus E (verified on fw 148, Manual mode): ``ongrid_power`` < 0 means
-    power flows grid → battery (charging; a 99→100 % top-up reads ≈ −1195 W), > 0 means the battery outputs
-    to the grid-side port (load/export). ``offgrid_power`` is the backup-output draw, always battery output.
+    See history.ac_battery_power: ``ongrid_power`` < 0 = grid → battery, > 0 = battery → grid-side port;
+    ``offgrid_power`` (backup draw) counts as battery output only while the grid neither charges the battery nor feeds
+    the backup port through the UPS bypass (``bypass_active``).
     """
-    ongrid, offgrid = _optional_float(ongrid_w), _optional_float(offgrid_w)
-    ongrid = ongrid if ongrid is not None and abs(ongrid) >= MEASURED_MIN_W else 0.0
-    offgrid = offgrid if offgrid is not None and offgrid >= MEASURED_MIN_W else 0.0  # negative = noise, not load
-    if not ongrid and not offgrid:
-        return None
-    return -ongrid - offgrid
+    return ac_battery_power(ongrid_w, offgrid_w, bypass_active)[0]
 
 
 def _quantized_steps(clean, rated):
@@ -120,10 +115,12 @@ def _quantized_steps(clean, rated):
 
 
 def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_wh, rated_capacity_wh,
-                           ongrid_w=None, offgrid_w=None) -> dict:
+                           ongrid_w=None, offgrid_w=None, bypass_active=False) -> dict:
     """Battery power and ETA: measured AC power first, the stored-Wh trend only as a marked estimate.
 
-    1. ``ongrid_power`` / ``offgrid_power`` ≠ 0 → measured (``estimated`` = False), see _signed_ac_battery_power.
+    1. ``ongrid_power`` / ``offgrid_power`` ≠ 0 → measured (``estimated`` = False), see history.ac_battery_power.
+       The backup draw is UPS pass-through, not battery output, while the grid charges the battery or the bypass is
+       active (``bypass_active`` = the light tracker's ``bypass_now``) → method «measured_ac_power_bypass».
     2. Both 0 → estimate from bat_capacity. A Venus E reports bat_capacity in whole SOC steps (rated/100 ≈ 51 Wh),
        so one step (e.g. the 100→99→100 % standby top-up) is not a trend: a quantized series needs ≥ 2 steps in
        the same direction within BATTERY_TREND_WINDOW_SECONDS, otherwise it is idle (reason «soc_step_guard»).
@@ -150,11 +147,12 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
         if math.isfinite(timestamp) and math.isfinite(energy_wh):
             clean.append((timestamp, energy_wh))
 
-    measured = _signed_ac_battery_power(ongrid_w, offgrid_w)
+    measured, passthrough = ac_battery_power(ongrid_w, offgrid_w, bypass_active)
     power_w = None
     if measured is not None:
         power_w = measured
-        result.update({"method": "measured_ac_power", "estimated": False, "sample_count": len(clean)})
+        result.update({"method": "measured_ac_power_bypass" if passthrough else "measured_ac_power", "estimated": False,
+                       "sample_count": len(clean)})
     else:
         if not clean:
             return result
@@ -301,7 +299,7 @@ class MarstekPoller:
                     time.sleep(0.25)
         return {"ok": False, "error": "No response after retry"}
 
-    def battery_flow(self, battery_status: dict, energy_status: dict | None = None) -> dict:
+    def battery_flow(self, battery_status: dict, energy_status: dict | None = None, bypass_active=False) -> dict:
         es = ((energy_status or {}).get("data") or {}) if (energy_status or {}).get("ok") else {}
         if not battery_status.get("ok"):
             return {**calculate_battery_flow([], None, None), "reason": "battery_status_unavailable"}
@@ -319,7 +317,8 @@ class MarstekPoller:
         while len(self.battery_samples) > 1 and now - self.battery_samples[1][0] > BATTERY_TREND_WINDOW_SECONDS:
             self.battery_samples.popleft()
         return calculate_battery_flow(list(self.battery_samples), capacity, rated,
-                                      ongrid_w=es.get("ongrid_power"), offgrid_w=es.get("offgrid_power"))
+                                      ongrid_w=es.get("ongrid_power"), offgrid_w=es.get("offgrid_power"),
+                                      bypass_active=bypass_active)
 
     def record_history(self, results: dict, battery_flow: dict, now: float) -> list:
         """Store this poll's sample and return the last 24 h of samples (empty without a store)."""
@@ -513,10 +512,14 @@ class MarstekPoller:
                 results[method] = {"ok": False, "error": "No response" if isinstance(exc, TimeoutError) else str(exc)}
             # Keep one source socket and pace requests; VenusE drops UDP bursts.
             time.sleep(REQUEST_PACING_SECONDS)
-        battery_flow = self.battery_flow(results.get("Bat.GetStatus", {}), results.get("ES.GetStatus", {}))
         now = time.time()
+        # Light first: a backup draw the UPS bypass passes through from the grid is not battery output (bypass_now).
+        seed_rows = [] if self.grid_seeded or self.history is None else self._history_rows(now)
+        signal = self.grid_update(results, seed_rows, now)
+        bypass_now = bool(self.grid and self.grid.bypass_active and self.grid.state == "on")
+        battery_flow = self.battery_flow(results.get("Bat.GetStatus", {}), results.get("ES.GetStatus", {}),
+                                         bypass_active=bypass_now)
         rows = self.record_history(results, battery_flow, now)
-        signal = self.grid_update(results, rows, now)
         power_outage = self.power_outage(results, battery_flow, measured_backup_load(rows, now=now), signal=signal,
                                          rows=rows, now=now)
         es = (results.get("ES.GetStatus", {}).get("data") or {}) if results.get("ES.GetStatus", {}).get("ok") else {}

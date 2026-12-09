@@ -226,14 +226,38 @@ def _is_outage(row, threshold_w):
     return value is not None and value >= threshold_w  # signed: negative offgrid is noise, not a load
 
 
-def _measured_battery_w(row):
-    """Battery power from the AC ports (+ charging, − discharging) like server._signed_ac_battery_power, or None."""
-    ongrid, offgrid = _finite(row.get("ongrid_w")), _finite(row.get("offgrid_w"))
+def ac_battery_power(ongrid_w, offgrid_w, bypass_active=False):
+    """Battery power from the measured AC ports → (W or None, backup ignored as UPS pass-through).
+
+    + = charging, − = discharging, None = both ports idle. Sign convention of ES.GetStatus on a Venus E (verified on
+    fw 148/151): ``ongrid_power`` < 0 = grid → battery (charging), > 0 = battery → grid-side port; ``offgrid_power`` =
+    backup-output draw. The backup draw is battery output ONLY without the grid: while the grid charges the battery
+    (``ongrid`` < gridstate.GRID_CHARGE_W, −50 W) or the UPS bypass is known active (``bypass_active``, the light
+    tracker's ``bypass_now``), the station passes the grid through to the backup port and the inverter cannot
+    discharge at the same time — the backup load is then not counted (Venus E 3.0 field report: −500 W + 1500 W
+    backup was shown as «discharging 1 kW» while it charged at 500 W). Same rules as Android
+    BatteryFlowCalculator.measuredPower (keep in sync).
+    """
+    ongrid, offgrid = _finite(ongrid_w), _finite(offgrid_w)
     ongrid = ongrid if ongrid is not None and abs(ongrid) >= MEASURED_MIN_W else 0.0
-    offgrid = offgrid if offgrid is not None and offgrid >= MEASURED_MIN_W else 0.0
+    offgrid = offgrid if offgrid is not None and offgrid >= MEASURED_MIN_W else 0.0  # negative = noise, not a load
+    passthrough = bool(offgrid) and (ongrid < gridstate.GRID_CHARGE_W or bool(bypass_active))
+    if passthrough:
+        offgrid = 0.0
     if not ongrid and not offgrid:
-        return None
-    return -ongrid - offgrid
+        return None, passthrough
+    return -ongrid - offgrid, passthrough
+
+
+def _measured_battery_w(row):
+    """Battery power from the AC ports (+ charging, − discharging) like ac_battery_power, or None.
+
+    The stored row has no bypass flag: a backup draw the live poll did NOT count as discharge (``flow_dir`` idle /
+    charging while the ports alone say discharging) was the UPS pass-through, so it is left out here too."""
+    power, _ = ac_battery_power(row.get("ongrid_w"), row.get("offgrid_w"))
+    if power is not None and power < 0 and row.get("flow_dir") in ("idle", "charging"):
+        power, _ = ac_battery_power(row.get("ongrid_w"), row.get("offgrid_w"), bypass_active=True)
+    return power
 
 
 def grid_timeline(rows, *, start, now, threshold_w=BACKUP_DRAW_THRESHOLD_W,
