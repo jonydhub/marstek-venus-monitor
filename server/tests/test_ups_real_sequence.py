@@ -36,7 +36,7 @@ class RealUpsEveningTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.store = HistoryStore(os.path.join(cls.tmp.name, "h.db"))
         poller.detector, poller.initial_journaled = None, False
-        poller.grid, poller.grid_seeded = None, False
+        poller.grid, poller.grid_seeded, poller.recent_points = None, False, None
         poller.load_stats = poller.load_stats_at = None
         poller.battery_samples.clear()
         cls.snapshots = {}

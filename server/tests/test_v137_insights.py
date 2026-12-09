@@ -59,7 +59,9 @@ class TodayEnergyTests(unittest.TestCase):
     def test_measured_charge_and_discharge_in_wh(self):
         now = ts("2026-11-10T12:00:00")
         rows = series(ts("2026-11-10T01:00:00"), 2400, 30, flow_dir="charging", ongrid_w=-1215.0, offgrid=0.0)
-        rows += series(ts("2026-11-10T01:40:00"), 1800, 30, flow_dir="discharging", ongrid_w=0.0, offgrid=300.0)
+        start = ts("2026-11-10T01:40:00")  # a real discharge: bat_wh falls with the load (flat = pass-through)
+        rows += [row(start + i, flow_dir="discharging", ongrid_w=0.0, offgrid=300.0, bat_wh=2560.0 - 300.0 * i / 3600)
+                 for i in range(0, 1800, 30)]
         rows += [row(ts("2026-11-10T02:10:00"), flow_dir="idle", ongrid_w=0.0, offgrid=0.0)]
         today = today_durations(rows, now=now)
         self.assertAlmostEqual(810.0, today["charge_wh"], delta=1)  # 1215 W × 40 min = 0,81 кВт·год

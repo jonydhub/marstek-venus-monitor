@@ -218,20 +218,17 @@ object GridHysteresis {
     }
 
     /**
-     * Merged on/off/unknown spans over [start, now] — same rules as gridstate.timeline: a span takes the state after
-     * its earlier poll, a return confirmed by 5 min without load (or «no discharge» in bypass) is back-dated to the
-     * start of that run, a battery-confirmed loss (learned bypass) to the start of its window; gaps longer than
-     * [maxGap], time before the first poll and an unconfirmed state are unknown; a stale last poll is not extended.
+     * (ts, state) per poll (sorted, ts ≤ [now]) after back-dating — the states [timeline] draws (gridstate.light_states):
+     * a return confirmed by 5 min without load (or «no discharge» in bypass) is back-dated to the start of that run, a
+     * battery-confirmed loss (learned bypass) to the start of its window.
      */
-    fun timeline(
+    fun lightStates(
         points: List<GridPoint>,
-        start: Double,
-        now: Double,
         thresholdW: Double = GridStateDetector.DEFAULT_THRESHOLD_W,
         confirmGap: Double = DEFAULT_CONFIRM_GAP_SECONDS,
-        maxGap: Double = 300.0,
         bypass: GridBypass = GridBypass(),
-    ): List<GridSpan> {
+        now: Double = Double.POSITIVE_INFINITY,
+    ): List<Pair<Double, String>> {
         val sorted = points.filter { it.ts <= now }.sortedBy { it.ts }
         val states = mutableListOf<Pair<Double, String>>()
         var tracker: GridTracker? = seed(bypass)
@@ -248,6 +245,25 @@ object GridHysteresis {
             }
             states += p.ts to (t.state ?: "unknown")
         }
+        return states
+    }
+
+    /**
+     * Merged on/off/unknown spans over [start, now] — same rules as gridstate.timeline: a span takes the state after
+     * its earlier poll, back-dated as in [lightStates] (pass [states] to reuse them); gaps longer than [maxGap], time
+     * before the first poll and an unconfirmed state are unknown; a stale last poll is not extended.
+     */
+    fun timeline(
+        points: List<GridPoint>,
+        start: Double,
+        now: Double,
+        thresholdW: Double = GridStateDetector.DEFAULT_THRESHOLD_W,
+        confirmGap: Double = DEFAULT_CONFIRM_GAP_SECONDS,
+        maxGap: Double = 300.0,
+        bypass: GridBypass = GridBypass(),
+        states: List<Pair<Double, String>>? = null,
+    ): List<GridSpan> {
+        val all = states?.filter { it.first <= now } ?: lightStates(points, thresholdW, confirmGap, bypass, now)
         val merged = mutableListOf<DoubleArray>()
         val mergedStates = mutableListOf<String>()
         fun push(a: Double, b: Double, state: String) {
@@ -256,8 +272,8 @@ object GridHysteresis {
             else { merged += doubleArrayOf(a, b); mergedStates += state }
         }
         var cursor = start
-        states.forEachIndexed { i, (t0, state) ->
-            val t1 = if (i + 1 < states.size) states[i + 1].first else now
+        all.forEachIndexed { i, (t0, state) ->
+            val t1 = if (i + 1 < all.size) all[i + 1].first else now
             if (t1 - t0 > maxGap) return@forEachIndexed
             val a = maxOf(t0, start)
             val b = minOf(t1, now)
@@ -268,5 +284,102 @@ object GridHysteresis {
         }
         if (now > cursor) push(cursor, now, "unknown")
         return merged.indices.map { GridSpan(merged[it][0], merged[it][1], mergedStates[it]) }
+    }
+
+    // ---- Backup draw that is grid pass-through, not battery output (battery flow + day statistics) ----
+
+    /**
+     * The backup output draws while the light tracker says ON → the draw is UPS pass-through from the grid
+     * (gridstate.light_passthrough, keep in sync). Same decision as the light shown: with bypass handling on (auto /
+     * yes) a draw keeps the light ON only when the tracker attributes it to the grid — confirmed (bypassActive) or,
+     * once learned / forced, as a pending loss until the battery visibly discharges (then OFF = battery output).
+     * Mode "no": a draw always means OFF. 1.4.19 field report (Venus E 3.0, SOC 100 %, backup 1.59 kW, ongrid 0):
+     * «Світло є» + «Розряджається 1,6 кВт», because bypassActive is cleared by every poll gap > confirmGap (15-min
+     * background polls) and is false for the first ≥ 30 Wh of each window.
+     */
+    fun lightPassthrough(state: String?, offgridW: Double?, thresholdW: Double = GridStateDetector.DEFAULT_THRESHOLD_W,
+                         bypass: String = GridBypass.AUTO): Boolean =
+        state == "on" && offgridW != null && offgridW.isFinite() && offgridW >= thresholdW &&
+            GridBypass.normalize(bypass) != GridBypass.NO
+
+    const val CAPACITY_FLAT_QUANTA = 2.0
+    const val CAPACITY_FLAT_MIN_W = 50.0
+    const val CAPACITY_FLAT_MAX_GAP_SECONDS = 1200.0
+    const val CAPACITY_FLAT_EXPORT_W = 10.0
+
+    /** Wh of one SOC step: rated/100, else the median bat_wh / soc of rows with soc ≥ 20 %, else null (gridstate.soc_quantum). */
+    fun socQuantum(ratedWh: Double?, rows: List<Pair<Int?, Double?>> = emptyList()): Double? {
+        if (ratedWh != null && ratedWh.isFinite() && ratedWh > 0) return ratedWh / 100.0
+        val ratios = rows.mapNotNull { (soc, wh) -> if (soc != null && soc >= 20 && wh != null && wh.isFinite() && wh > 0) wh / soc else null }.sorted()
+        if (ratios.isEmpty()) return null
+        val mid = ratios.size / 2
+        return if (ratios.size % 2 == 1) ratios[mid] else (ratios[mid - 1] + ratios[mid]) / 2.0
+    }
+
+    /**
+     * Per point ([points] sorted by ts): true = the backup draw is pass-through because the battery did not pay for it
+     * (gridstate.capacity_flat_marks, keep in sync). Over the shortest run of consecutive polls ending at the point where
+     * every poll draws ≥ 50 W (bat_wh known, ongrid ≤ 10 W, gaps ≤ 20 min) and E = ∫backup W dt reaches 2 SOC steps,
+     * a real discharge would have lowered bat_wh by ≥ one step; bat_wh flat or rising (end ≥ start − ½ step) → grid.
+     * Too short a run → false.
+     */
+    fun capacityFlatMarks(points: List<GridPoint>, quantum: Double?): BooleanArray {
+        val out = BooleanArray(points.size)
+        if (quantum == null || !quantum.isFinite() || quantum <= 0) return out
+        val need = CAPACITY_FLAT_QUANTA * quantum
+        val cum = DoubleArray(points.size)
+        var run = -1
+        var start = -1
+        var prevTs = 0.0
+        var prevOff = 0.0
+        points.forEachIndexed { i, p ->
+            val off = p.offgridW?.takeIf(Double::isFinite)
+            val on = p.ongridW?.takeIf(Double::isFinite)
+            val wh = p.batWh?.takeIf(Double::isFinite)
+            if (off == null || off < CAPACITY_FLAT_MIN_W || wh == null || (on != null && on > CAPACITY_FLAT_EXPORT_W)) {
+                run = -1; start = -1
+                return@forEachIndexed
+            }
+            val dt = p.ts - prevTs
+            if (run < 0 || dt <= 0 || dt > CAPACITY_FLAT_MAX_GAP_SECONDS) {
+                run = i; start = -1; cum[i] = 0.0
+            } else {
+                cum[i] = cum[i - 1] + (prevOff + off) / 2.0 * dt / 3600.0
+            }
+            prevTs = p.ts; prevOff = off
+            if (start < 0 && cum[i] - cum[run] >= need) start = run
+            if (start >= 0) {
+                while (start + 1 < i && cum[i] - cum[start + 1] >= need) start++
+                out[i] = wh >= points[start].batWh!! - 0.5 * quantum
+            }
+        }
+        return out
+    }
+
+    /** [capacityFlatMarks] for the newest point (live poll; [points] = recent polls incl. the current one). */
+    fun capacityFlatNow(points: List<GridPoint>, quantum: Double?): Boolean {
+        val sorted = points.sortedBy { it.ts }
+        return sorted.isNotEmpty() && capacityFlatMarks(sorted, quantum).last()
+    }
+
+    /**
+     * Timestamps of stored polls whose backup draw was grid pass-through (gridstate.passthrough_marks): [lightPassthrough]
+     * on the back-dated light state (a loss later confirmed by battery discharge is not pass-through) or
+     * [capacityFlatMarks] with [quantum] (one SOC step, Wh).
+     */
+    fun passthroughMarks(
+        points: List<GridPoint>,
+        quantum: Double?,
+        thresholdW: Double = GridStateDetector.DEFAULT_THRESHOLD_W,
+        confirmGap: Double = DEFAULT_CONFIRM_GAP_SECONDS,
+        bypass: GridBypass = GridBypass(),
+        states: List<Pair<Double, String>>? = null,
+    ): Set<Double> {
+        val sorted = points.sortedBy { it.ts }
+        val stateAt = (states ?: lightStates(sorted, thresholdW, confirmGap, bypass)).toMap()
+        val flat = capacityFlatMarks(sorted, quantum)
+        return sorted.indices.filter { i ->
+            flat[i] || lightPassthrough(stateAt[sorted[i].ts], sorted[i].offgridW, thresholdW, bypass.normalized)
+        }.map { sorted[it].ts }.toSet()
     }
 }

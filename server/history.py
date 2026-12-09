@@ -269,24 +269,52 @@ def grid_draw(ongrid_w, offgrid_w, light, bypass_active=False, flow_method=None)
     return {"w": half_up(charge + through), "charge_w": half_up(charge), "passthrough_w": half_up(through)}
 
 
-def _measured_battery_w(row):
-    """Battery power from the AC ports (+ charging, − discharging) like ac_battery_power, or None.
+def _direction(power):
+    return "charging" if power is not None and power > 0 else "discharging" if power is not None and power < 0 else "idle"
 
-    The stored row has no bypass flag: a backup draw the live poll did NOT count as discharge (``flow_dir`` idle /
-    charging while the ports alone say discharging) was the UPS pass-through, so it is left out here too."""
+
+def _row_flow(row, passthrough=None):
+    """Battery flow of a stored row → (W or None, estimated, direction); W from the AC ports like ac_battery_power.
+
+    ``passthrough`` (gridstate.passthrough_marks: light ON with the draw attributed to the grid, or bat_wh flat under
+    a draw worth ≥ 2 SOC steps) leaves the backup draw out; False = it was battery output, whatever the live poll
+    stored. None (no marks computed) falls back to the stored direction: a draw the live poll did NOT count as
+    discharge (``flow_dir`` idle / charging while the ports say discharging) was pass-through. A row the old live
+    flow stored as «discharging» from this very port reading (flow_w = −ongrid − offgrid) becomes idle; a
+    capacity-trend estimate stored with it is kept. W None = both ports idle (the stored flow_w estimate is used for
+    charging / discharging rows, ``estimated`` = True). Same rules as Android HistoryMath.rowFlow."""
+    direction = row.get("flow_dir")
     power, _ = ac_battery_power(row.get("ongrid_w"), row.get("offgrid_w"))
-    if power is not None and power < 0 and row.get("flow_dir") in ("idle", "charging"):
-        power, _ = ac_battery_power(row.get("ongrid_w"), row.get("offgrid_w"), bypass_active=True)
-    return power
+    if power is not None and power < 0:
+        through = direction in ("idle", "charging") if passthrough is None else bool(passthrough)
+        if through:
+            raw = power
+            power, _ = ac_battery_power(row.get("ongrid_w"), row.get("offgrid_w"), bypass_active=True)
+            stored = _finite(row.get("flow_w"))
+            if direction == "discharging" and stored is not None and abs(stored - raw) <= 1.0:
+                direction = _direction(power)
+        elif passthrough is not None:
+            direction = "discharging"  # the draw was battery output (e.g. a learned-bypass outage before it was confirmed)
+    estimated = False
+    if power is None and direction in ("charging", "discharging"):
+        power, estimated = _finite(row.get("flow_w")), True
+    return power, estimated, direction
+
+
+def passthrough_marks(rows, *, threshold_w=BACKUP_DRAW_THRESHOLD_W, confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS,
+                      bypass="auto", bypass_seen=False, rated_wh=None, states=None):
+    """{ts} of stored rows whose backup draw was grid pass-through (gridstate.passthrough_marks)."""
+    return gridstate.passthrough_marks(rows, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
+                                       bypass_seen=bypass_seen, rated_wh=rated_wh, states=states)
 
 
 def grid_timeline(rows, *, start, now, threshold_w=BACKUP_DRAW_THRESHOLD_W,
-                  confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False):
+                  confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False, states=None):
     """Confirmed light on/off/unknown spans (epoch seconds) over [start, now] — see gridstate.timeline.
 
     ``bypass`` / ``bypass_seen``: MARSTEK_BYPASS_LOAD and the learned flag (see gridstate, «Bypass»)."""
     return gridstate.timeline(rows, start=start, now=now, threshold_w=threshold_w, confirm_gap=confirm_gap,
-                              max_gap=MAX_GAP_SECONDS, bypass=bypass, bypass_seen=bypass_seen)
+                              max_gap=MAX_GAP_SECONDS, bypass=bypass, bypass_seen=bypass_seen, states=states)
 
 
 def _iso(t):
@@ -294,24 +322,26 @@ def _iso(t):
 
 
 def today_durations(rows, *, now, threshold_w=BACKUP_DRAW_THRESHOLD_W,
-                    confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False):
+                    confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False, rated_wh=None):
     """Since local midnight: seconds charging / discharging / without light, energy in/out of the battery (Wh).
 
     «Без світла» = confirmed OFF time of the light timeline (a compressor pause is still an outage). Energy comes from
-    the measured AC powers; where both read 0 the capacity-trend estimate is used and `*_estimated` says so.
+    the measured AC powers; where both read 0 the capacity-trend estimate is used and `*_estimated` says so. A backup
+    draw that was grid pass-through (passthrough_marks) is neither discharge time nor discharge energy.
     Gaps longer than MAX_GAP_SECONDS (no samples) count as no state at all."""
     midnight = _local_midnight(now)
+    states = gridstate.light_states(rows, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
+                                    bypass_seen=bypass_seen, now=now)
+    marks = passthrough_marks(rows, threshold_w=threshold_w, bypass=bypass, rated_wh=rated_wh, states=states)
     charge = discharge = 0.0
     energy = {"charge": 0.0, "discharge": 0.0, "charge_est": 0.0, "discharge_est": 0.0}
     for t0, t1, sample in _state_intervals(rows, midnight, now):
         span = t1 - t0
-        if sample.get("flow_dir") == "charging":
+        power, estimated, direction = _row_flow(sample, sample.get("ts") in marks)
+        if direction == "charging":
             charge += span
-        elif sample.get("flow_dir") == "discharging":
+        elif direction == "discharging":
             discharge += span
-        power, estimated = _measured_battery_w(sample), False
-        if power is None and sample.get("flow_dir") in ("charging", "discharging"):
-            power, estimated = _finite(sample.get("flow_w")), True
         if power:
             key = "charge" if power > 0 else "discharge"
             wh = abs(power) * span / 3600.0
@@ -319,7 +349,7 @@ def today_durations(rows, *, now, threshold_w=BACKUP_DRAW_THRESHOLD_W,
             if estimated:
                 energy[key + "_est"] += wh
     timeline = grid_timeline(rows, start=midnight, now=now, threshold_w=threshold_w, confirm_gap=confirm_gap,
-                             bypass=bypass, bypass_seen=bypass_seen)
+                             bypass=bypass, bypass_seen=bypass_seen, states=states)
     outage = sum(s["end"] - s["start"] for s in timeline if s["state"] == "off")
     outages = outage_details(rows, start=midnight, now=now, timeline=timeline)
     return {"charge_seconds": round(charge), "discharge_seconds": round(discharge), "outage_seconds": round(outage),
@@ -394,7 +424,7 @@ def outage_details(rows, *, start, now, threshold_w=BACKUP_DRAW_THRESHOLD_W,
     return out
 
 
-def charge_sessions(rows, *, start, now):
+def charge_sessions(rows, *, start, now, marks=None):
     """Battery charge sessions over [start, now], oldest first: start/end, seconds, energy in (Wh; measured AC power,
     else the capacity-trend estimate), SOC from/to, ``estimated`` when part of it is the estimate. Runs closer than
     CHARGE_JOIN_SECONDS merge; standby top-ups (< CHARGE_MIN_WH and < CHARGE_MIN_SOC %) are left out."""
@@ -402,7 +432,7 @@ def charge_sessions(rows, *, start, now):
     for t0, t1, row in _state_intervals(rows, start, now):
         if row.get("flow_dir") != "charging":
             continue
-        power, estimated = _measured_battery_w(row), False
+        power, estimated, _ = _row_flow(row, None if marks is None else row.get("ts") in marks)
         if power is None or power <= 0:
             power, estimated = _finite(row.get("flow_w")), True
         wh = max(0.0, power or 0.0) * (t1 - t0) / 3600.0
@@ -428,15 +458,19 @@ def charge_sessions(rows, *, start, now):
 
 
 def stats(rows, *, now, days=WEEK_DAYS, threshold_w=BACKUP_DRAW_THRESHOLD_W,
-          confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False):
+          confirm_gap=gridstate.DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto", bypass_seen=False, rated_wh=None):
     """«Статистика» for today and the previous days: per-day totals, the outages and the charge sessions (newest
-    first). One light timeline over the whole window, as the week view."""
+    first). One light timeline over the whole window, as the week view; grid pass-through (passthrough_marks) is not
+    battery discharge."""
     starts = day_starts(now, days)
     first = starts[-1]
+    states = gridstate.light_states(rows, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
+                                    bypass_seen=bypass_seen, now=now)
+    marks = passthrough_marks(rows, threshold_w=threshold_w, bypass=bypass, rated_wh=rated_wh, states=states)
     timeline = grid_timeline(rows, start=first, now=now, threshold_w=threshold_w, confirm_gap=confirm_gap,
-                             bypass=bypass, bypass_seen=bypass_seen)
+                             bypass=bypass, bypass_seen=bypass_seen, states=states)
     outages = outage_details(rows, start=first, now=now, timeline=timeline)
-    charges = charge_sessions(rows, start=first, now=now)
+    charges = charge_sessions(rows, start=first, now=now, marks=marks)
     off_spans = [(s["start"], s["end"]) for s in timeline if s["state"] == "off"]
     per_day = []
     for i, a in enumerate(starts):
@@ -449,9 +483,7 @@ def stats(rows, *, now, days=WEEK_DAYS, threshold_w=BACKUP_DRAW_THRESHOLD_W,
             light_off = any(x <= t0 < y for x, y in off_spans)
             if light_off and w is not None and w > 0:
                 backup_wh += w * span / 3600.0
-            power = _measured_battery_w(row)
-            if power is None and row.get("flow_dir") in ("charging", "discharging"):
-                power = _finite(row.get("flow_w"))
+            power, _, _ = _row_flow(row, row.get("ts") in marks)
             if power:
                 if power > 0:
                     charge_wh += power * span / 3600.0

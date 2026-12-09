@@ -57,6 +57,7 @@ LOAD_STATS_REFRESH_SECONDS = 600
 BATTERY_RATE_WINDOW_SECONDS = 300
 BATTERY_RATE_MIN_SECONDS = 120
 BATTERY_RATE_DEADBAND_W = 10.0
+CAPACITY_FLAT_KEEP_SECONDS = 7200  # polls kept for gridstate.capacity_flat_now (≥ 2 SOC steps at ≥ 50 W)
 BATTERY_TREND_WINDOW_SECONDS = 1800  # SOC-step trend: a 1 % step (≈ 51 Wh) takes ~10 min at 300 W
 MEASURED_MIN_W = 10.0                # |ongrid|/|offgrid| below this counts as 0 (no measured flow)
 METHODS = ("Wifi.GetStatus", "BLE.GetStatus", "Bat.GetStatus", "ES.GetStatus", "ES.GetMode", "EM.GetStatus")
@@ -115,12 +116,15 @@ def _quantized_steps(clean, rated):
 
 
 def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_wh, rated_capacity_wh,
-                           ongrid_w=None, offgrid_w=None, bypass_active=False) -> dict:
+                           ongrid_w=None, offgrid_w=None, bypass_active=False, capacity_flat=False) -> dict:
     """Battery power and ETA: measured AC power first, the stored-Wh trend only as a marked estimate.
 
     1. ``ongrid_power`` / ``offgrid_power`` ≠ 0 → measured (``estimated`` = False), see history.ac_battery_power.
        The backup draw is UPS pass-through, not battery output, while the grid charges the battery or the bypass is
-       active (``bypass_active`` = the light tracker's ``bypass_now``) → method «measured_ac_power_bypass».
+       active (``bypass_active``: the light is ON while the backup draws, gridstate.light_passthrough) or bat_wh
+       stayed flat under a draw worth ≥ 2 SOC steps (``capacity_flat``, gridstate.capacity_flat_now) → method
+       «measured_ac_power_bypass»; with ongrid ≈ 0 nothing is measured and step 2 decides (flat → idle), method
+       «capacity_flat_passthrough» when only the capacity guard left the draw out.
     2. Both 0 → estimate from bat_capacity. A Venus E reports bat_capacity in whole SOC steps (rated/100 ≈ 51 Wh),
        so one step (e.g. the 100→99→100 % standby top-up) is not a trend: a quantized series needs ≥ 2 steps in
        the same direction within BATTERY_TREND_WINDOW_SECONDS, otherwise it is idle (reason «soc_step_guard»).
@@ -147,7 +151,8 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
         if math.isfinite(timestamp) and math.isfinite(energy_wh):
             clean.append((timestamp, energy_wh))
 
-    measured, passthrough = ac_battery_power(ongrid_w, offgrid_w, bypass_active)
+    measured, passthrough = ac_battery_power(ongrid_w, offgrid_w, bool(bypass_active) or bool(capacity_flat))
+    flat_only = passthrough and capacity_flat and not bypass_active and not ac_battery_power(ongrid_w, offgrid_w)[1]
     power_w = None
     if measured is not None:
         power_w = measured
@@ -204,6 +209,8 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
         direction = "idle"
         power_w = 0.0
 
+    if flat_only and measured is None:
+        result["method"] = "capacity_flat_passthrough"
     result.update({
         "available": True,
         "power_w": round(power_w, 1),
@@ -262,6 +269,7 @@ class MarstekPoller:
         self.initial_journaled = False  # «Стан на старті» written once per process, at the first answered poll
         self.grid = None  # gridstate.GridTracker: confirmed light state with hysteresis (seeded from history)
         self.grid_seeded = False
+        self.recent_points = None  # last CAPACITY_FLAT_KEEP_SECONDS of polls for the capacity-flat guard
         self.bypass_seen_cache = None  # learned «bypass load seen» flag (history DB meta), read once
         self.load_stats = None  # (mean W, covered s) of the 7-day backup draw, refreshed every 10 min
         self.load_stats_at = None
@@ -301,7 +309,8 @@ class MarstekPoller:
                     time.sleep(0.25)
         return {"ok": False, "error": "No response after retry"}
 
-    def battery_flow(self, battery_status: dict, energy_status: dict | None = None, bypass_active=False) -> dict:
+    def battery_flow(self, battery_status: dict, energy_status: dict | None = None, bypass_active=False,
+                     capacity_flat=False) -> dict:
         es = ((energy_status or {}).get("data") or {}) if (energy_status or {}).get("ok") else {}
         if not battery_status.get("ok"):
             return {**calculate_battery_flow([], None, None), "reason": "battery_status_unavailable"}
@@ -320,7 +329,7 @@ class MarstekPoller:
             self.battery_samples.popleft()
         return calculate_battery_flow(list(self.battery_samples), capacity, rated,
                                       ongrid_w=es.get("ongrid_power"), offgrid_w=es.get("offgrid_power"),
-                                      bypass_active=bypass_active)
+                                      bypass_active=bypass_active, capacity_flat=capacity_flat)
 
     def record_history(self, results: dict, battery_flow: dict, now: float) -> list:
         """Store this poll's sample and return the last 24 h of samples (empty without a store)."""
@@ -359,6 +368,22 @@ class MarstekPoller:
         except Exception as exc:
             logging.warning("history read failed: %s", exc)
             return []
+
+    def capacity_flat(self, seed_rows, now, es, bat) -> bool:
+        """gridstate.capacity_flat_now over the polls of the last 2 h (kept in memory, seeded from the history)."""
+        if self.recent_points is None:
+            self.recent_points = deque(r for r in seed_rows if r.get("ts") is not None and r["ts"] < now)
+        self.recent_points.append({"ts": now, "offgrid_w": _optional_float(es.get("offgrid_power")),
+                                   "ongrid_w": _optional_float(es.get("ongrid_power")),
+                                   "bat_wh": _optional_float(bat.get("bat_capacity")), "soc": bat.get("soc")})
+        while self.recent_points and now - self.recent_points[0]["ts"] > CAPACITY_FLAT_KEEP_SECONDS:
+            self.recent_points.popleft()
+        try:
+            quantum = gridstate.soc_quantum(bat.get("rated_capacity") or es.get("bat_cap"), self.recent_points)
+            return gridstate.capacity_flat_now(list(self.recent_points), quantum)
+        except Exception as exc:  # never break live telemetry
+            logging.warning("capacity guard failed: %s", exc)
+            return False
 
     def grid_update(self, results: dict, rows: list, now: float):
         """Feed this poll into the light hysteresis (gridstate.py); the first poll replays the stored history."""
@@ -518,9 +543,16 @@ class MarstekPoller:
         # Light first: a backup draw the UPS bypass passes through from the grid is not battery output (bypass_now).
         seed_rows = [] if self.grid_seeded or self.history is None else self._history_rows(now)
         signal = self.grid_update(results, seed_rows, now)
-        bypass_now = bool(self.grid and self.grid.bypass_active and self.grid.state == "on")
+        # The light shown is ON while the backup output draws → that draw is grid pass-through (confirmed bypass or a
+        # learned-bypass pending loss), same decision as the light; plus the capacity guard over the recent polls.
+        es_now = (results.get("ES.GetStatus", {}).get("data") or {}) if results.get("ES.GetStatus", {}).get("ok") else {}
+        bat_now = (results.get("Bat.GetStatus", {}).get("data") or {}) if results.get("Bat.GetStatus", {}).get("ok") else {}
+        bypass_now = bool(es_now) and gridstate.light_passthrough(
+            self.grid.state if self.grid else None, es_now.get("offgrid_power"), threshold_w=BACKUP_THRESHOLD_W,
+            bypass=SETTINGS.bypass_load)
+        capacity_flat = self.capacity_flat(seed_rows, now, es_now, bat_now)
         battery_flow = self.battery_flow(results.get("Bat.GetStatus", {}), results.get("ES.GetStatus", {}),
-                                         bypass_active=bypass_now)
+                                         bypass_active=bypass_now, capacity_flat=capacity_flat)
         rows = self.record_history(results, battery_flow, now)
         power_outage = self.power_outage(results, battery_flow, measured_backup_load(rows, now=now), signal=signal,
                                          rows=rows, now=now)
@@ -549,7 +581,8 @@ class MarstekPoller:
             }
             light = power_outage.get("grid_state", "unknown") if connection["ok"] else "unknown"
             # Total taken from the grid: battery charge + the backup load the UPS bypass passes through (light on only)
-            draw = grid_draw(es.get("ongrid_power"), es.get("offgrid_power"), light, bypass_active=bypass_now,
+            draw = grid_draw(es.get("ongrid_power"), es.get("offgrid_power"), light,
+                             bypass_active=bypass_now or capacity_flat,
                              flow_method=battery_flow.get("method")) if es else None
             self.data["grid_draw"] = draw
             self.data["grid_draw_w"] = draw["w"] if draw else None

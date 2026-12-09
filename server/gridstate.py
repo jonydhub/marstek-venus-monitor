@@ -235,18 +235,15 @@ def replay(rows, *, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM
     return tracker
 
 
-def timeline(rows, *, start, now, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM_GAP_SECONDS,
-             max_gap=300.0, bypass="auto", bypass_seen=False):
-    """Merged [{start, end, state}] (epoch seconds) over [start, now]: state on / off / unknown.
+def light_states(rows, *, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM_GAP_SECONDS, bypass="auto",
+                 bypass_seen=False, now=None):
+    """[(ts, state)] per stored poll (sorted, ``ts`` ≤ ``now``) after back-dating — the states :func:`timeline` draws.
 
-    Each span between two consecutive polls ≤ ``max_gap`` apart takes the confirmed state after the earlier poll
-    (a single failed poll keeps the last confirmed state); a light return confirmed by 5 min without load (or by
-    «no discharge» in bypass) is back-dated to the start of that run, a loss confirmed by battery discharge in the
-    learned bypass mode to the start of its window. Longer gaps, time before the first poll and an unconfirmed
-    state are ``unknown``. The last poll extends to ``now`` only when it is ≤ ``max_gap`` old.
-    """
+    A light return confirmed by 5 min without load (or by «no discharge» in bypass) is back-dated to the start of that
+    run, a loss confirmed by battery discharge in the learned bypass mode to the start of its window."""
     mode = normalize_bypass_mode(bypass)
-    points = sorted((r for r in rows if r.get("ts") is not None and r["ts"] <= now), key=lambda r: r["ts"])
+    points = sorted((r for r in rows if r.get("ts") is not None and (now is None or r["ts"] <= now)),
+                    key=lambda r: r["ts"])
     states, tracker = [], _seed(None, bypass_seen and mode != "no")
     for row in points:
         tracker, signal = step(tracker, row["ts"], row.get("offgrid_w"), row.get("ongrid_w"), row.get("bat_wh"),
@@ -260,6 +257,23 @@ def timeline(rows, *, start, now, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=D
                     break
                 states[i] = (states[i][0], back_state)
         states.append((row["ts"], tracker.state or "unknown"))
+    return states
+
+
+def timeline(rows, *, start, now, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM_GAP_SECONDS,
+             max_gap=300.0, bypass="auto", bypass_seen=False, states=None):
+    """Merged [{start, end, state}] (epoch seconds) over [start, now]: state on / off / unknown.
+
+    Each span between two consecutive polls ≤ ``max_gap`` apart takes the confirmed state after the earlier poll
+    (a single failed poll keeps the last confirmed state), back-dated as in :func:`light_states` (pass ``states``
+    to reuse them). Longer gaps, time before the first poll and an unconfirmed state are ``unknown``. The last poll
+    extends to ``now`` only when it is ≤ ``max_gap`` old.
+    """
+    if states is None:
+        states = light_states(rows, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
+                              bypass_seen=bypass_seen, now=now)
+    else:
+        states = [st for st in states if st[0] <= now]
     spans = []
     for i, (t0, state) in enumerate(states):
         t1 = states[i + 1][0] if i + 1 < len(states) else now
@@ -280,6 +294,100 @@ def timeline(rows, *, start, now, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=D
     if now > cursor:
         _push(merged, cursor, now, "unknown")
     return [{"start": a, "end": b, "state": s} for a, b, s in merged]
+
+
+# ---- Backup draw that is grid pass-through, not battery output (the battery flow and the day statistics) ----
+
+def light_passthrough(state, offgrid_w, *, threshold_w=DEFAULT_THRESHOLD_W, bypass="auto") -> bool:
+    """The backup output draws while the light tracker says ON → the draw is UPS pass-through from the grid.
+
+    Same decision as the light shown to the user: with bypass handling on (auto / yes) a draw keeps the light ON
+    only when the tracker attributes it to the grid — confirmed (``bypass_active``) or, once bypass is learned /
+    forced, as a *pending loss* until the battery visibly discharges (then OFF, and the draw is battery output).
+    ``bypass="no"``: a draw always means OFF, so never pass-through here (grid charging is handled by the AC rule).
+    Venus E 3.0 field report: SOC 100 %, grid present, backup 1.59 kW, ongrid 0 — light «є» but «Розряджається
+    1,6 кВт», because ``bypass_active`` is cleared by every poll gap > confirm_gap (15-min background polls) and is
+    false for the first ≥ 30 Wh of every new window. Same rules as Android GridHysteresis.lightPassthrough."""
+    off = _num(offgrid_w)
+    return (state == "on" and off is not None and off >= float(threshold_w)
+            and normalize_bypass_mode(bypass) != "no")
+
+
+CAPACITY_FLAT_QUANTA = 2.0          # a real discharge of this many SOC steps (rated/100 each) must show in bat_wh
+CAPACITY_FLAT_MIN_W = 50.0          # backup draw that counts for the guard (above noise / standby)
+CAPACITY_FLAT_MAX_GAP_SECONDS = 1200.0  # polls further apart break the run (phone background polls ≈ 15 min)
+CAPACITY_FLAT_EXPORT_W = 10.0       # ongrid above this = the battery also feeds the grid side: the guard does not judge
+
+
+def soc_quantum(rated_wh=None, rows=None):
+    """Wh of one SOC step: rated/100, else the median bat_wh / soc of stored rows (soc ≥ 20 %), else None."""
+    rated = _num(rated_wh)
+    if rated is not None and rated > 0:
+        return rated / 100.0
+    ratios = sorted(wh / soc for r in rows or ()
+                    if (soc := _num(r.get("soc"))) is not None and soc >= 20 and (wh := _num(r.get("bat_wh"))) is not None
+                    and wh > 0)
+    if not ratios:
+        return None
+    mid = len(ratios) // 2
+    return ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2.0
+
+
+def capacity_flat_marks(rows, quantum, *, min_w=CAPACITY_FLAT_MIN_W, max_gap=CAPACITY_FLAT_MAX_GAP_SECONDS,
+                        quanta=CAPACITY_FLAT_QUANTA):
+    """Per row (``rows`` sorted by ts): True = the backup draw is pass-through because the battery did not pay for it.
+
+    Over the shortest run of consecutive polls ending at the row where every poll draws ≥ ``min_w`` on the backup
+    output (bat_wh known, not exporting to the grid side, gaps ≤ ``max_gap``) and the expected energy E = ∫backup W
+    dt reaches ``quanta`` SOC steps, a real discharge would have lowered bat_wh by ≥ one step (it is reported in
+    whole steps at worst, conversion losses only add). If bat_wh stayed flat or rose (end ≥ start − ½ step) the load
+    came from the grid. Too short a run → False (unchanged). Same rules as Android GridHysteresis.capacityFlatMarks."""
+    out = [False] * len(rows)
+    q = _num(quantum)
+    if q is None or q <= 0:
+        return out
+    need = quanta * q
+    cum = [0.0] * len(rows)
+    run = start = None   # run: first index of the current qualifying run; start: window start (largest valid)
+    prev = None
+    for i, row in enumerate(rows):
+        off, on, wh, ts = _num(row.get("offgrid_w")), _num(row.get("ongrid_w")), _num(row.get("bat_wh")), _num(row.get("ts"))
+        if ts is None or off is None or off < min_w or wh is None or (on is not None and on > CAPACITY_FLAT_EXPORT_W):
+            run = start = prev = None
+            continue
+        if run is None or not 0 < ts - prev[0] <= max_gap:
+            run, start, cum[i] = i, None, 0.0
+        else:
+            cum[i] = cum[i - 1] + (prev[1] + off) / 2.0 * (ts - prev[0]) / 3600.0
+        prev = (ts, off)
+        if start is None and cum[i] - cum[run] >= need:
+            start = run
+        if start is not None:
+            while start + 1 < i and cum[i] - cum[start + 1] >= need:
+                start += 1
+            out[i] = wh >= _num(rows[start].get("bat_wh")) - 0.5 * q
+    return out
+
+
+def capacity_flat_now(rows, quantum, **kwargs) -> bool:
+    """:func:`capacity_flat_marks` for the newest row (live poll; ``rows`` = recent polls incl. the current one)."""
+    ordered = sorted((r for r in rows if r.get("ts") is not None), key=lambda r: r["ts"])
+    return bool(ordered) and capacity_flat_marks(ordered, quantum, **kwargs)[-1]
+
+
+def passthrough_marks(rows, *, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM_GAP_SECONDS,
+                      bypass="auto", bypass_seen=False, rated_wh=None, states=None):
+    """{ts} of stored polls whose backup draw was grid pass-through: :func:`light_passthrough` on the back-dated light
+    state (a loss later confirmed by battery discharge is not pass-through) or :func:`capacity_flat_marks`."""
+    ordered = sorted((r for r in rows if r.get("ts") is not None), key=lambda r: r["ts"])
+    if states is None:
+        states = light_states(ordered, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
+                              bypass_seen=bypass_seen)
+    state_at = dict(states)
+    flat = capacity_flat_marks(ordered, soc_quantum(rated_wh, ordered))
+    return {r["ts"] for r, f in zip(ordered, flat)
+            if f or light_passthrough(state_at.get(r["ts"]), r.get("offgrid_w"), threshold_w=threshold_w,
+                                      bypass=bypass)}
 
 
 def _push(merged, a, b, state):

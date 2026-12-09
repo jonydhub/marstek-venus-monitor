@@ -138,19 +138,53 @@ object HistoryMath {
                      confirmGap: Double = CONFIRM_GAP_SECONDS, bypass: GridBypass = GridBypass()): List<GridSpan> =
         GridHysteresis.timeline(gridPoints(rows), start, now, thresholdW, confirmGap, MAX_GAP_SECONDS, bypass)
 
-    /** Battery power from the AC ports (+ charging, − discharging), or null when both read ~0 (no measured flow). */
-    /** Same rules as the live flow ([BatteryFlowCalculator.measuredAc]); a backup draw the live poll did NOT count as
-     *  discharge (stored flowDir idle / charging) was the UPS pass-through and is left out (server _measured_battery_w). */
-    internal fun measuredBatteryW(row: HistorySample): Double? {
-        val power = BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW)
-        if (power != null && power < 0 && (row.flowDir == "idle" || row.flowDir == "charging"))
-            return BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW, bypassActive = true)
-        return power
+    /** Battery flow of a stored row: W from the AC ports (+ charging, − discharging) or the stored estimate. */
+    internal data class RowFlow(val powerW: Double?, val estimated: Boolean, val direction: String?)
+
+    private fun direction(power: Double?) = when {
+        power != null && power > 0 -> "charging"
+        power != null && power < 0 -> "discharging"
+        else -> "idle"
     }
 
-    /** Since local midnight: charging / discharging / no-light seconds, energy in/out and the light timeline. */
+    /**
+     * Port of server history._row_flow (keep in sync). [passthrough] (from [passthroughMarks]: light ON with the draw
+     * attributed to the grid, or bat_wh flat under a draw worth ≥ 2 SOC steps) leaves the backup draw out; false = it
+     * was battery output whatever the live poll stored. null (no marks) falls back to the stored direction: a draw the
+     * live poll did NOT count as discharge (flowDir idle / charging) was pass-through. A row the old live flow stored as
+     * «discharging» from this very port reading (flowW = −ongrid − offgrid) becomes idle; a stored trend estimate is
+     * kept. Power null = both ports idle (the stored flowW is used for charging / discharging rows, estimated).
+     */
+    internal fun rowFlow(row: HistorySample, passthrough: Boolean? = null): RowFlow {
+        var dir = row.flowDir
+        var power = BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW)
+        if (power != null && power < 0) {
+            val through = passthrough ?: (dir == "idle" || dir == "charging")
+            if (through) {
+                val raw = power
+                power = BatteryFlowCalculator.measuredPower(row.ongridW, row.offgridW, bypassActive = true)
+                val stored = row.flowW?.takeIf(Double::isFinite)
+                if (dir == "discharging" && stored != null && abs(stored - raw) <= 1.0) dir = direction(power)
+            } else if (passthrough != null) {
+                dir = "discharging" // the draw was battery output (e.g. a learned-bypass outage before it was confirmed)
+            }
+        }
+        if (power == null && (dir == "charging" || dir == "discharging")) return RowFlow(row.flowW?.takeIf(Double::isFinite), true, dir)
+        return RowFlow(power, false, dir)
+    }
+
+    /** Stored rows whose backup draw was grid pass-through ([GridHysteresis.passthroughMarks]); quantum from [ratedWh]
+     *  or the rows' bat_wh / soc. */
+    fun passthroughMarks(rows: List<HistorySample>, thresholdW: Double = BACKUP_DRAW_THRESHOLD_W,
+                         bypass: GridBypass = GridBypass(), ratedWh: Double? = null,
+                         states: List<Pair<Double, String>>? = null, confirmGap: Double = CONFIRM_GAP_SECONDS): Set<Double> =
+        GridHysteresis.passthroughMarks(gridPoints(rows), GridHysteresis.socQuantum(ratedWh, rows.map { it.soc to it.batWh }),
+            thresholdW, confirmGap, bypass, states)
+
+    /** Since local midnight: charging / discharging / no-light seconds, energy in/out and the light timeline.
+     *  A backup draw that was grid pass-through ([passthroughMarks]) is neither discharge time nor energy. */
     fun todayStats(rows: List<HistorySample>, now: Double, thresholdW: Double = BACKUP_DRAW_THRESHOLD_W,
-                   confirmGap: Double = CONFIRM_GAP_SECONDS, bypass: GridBypass = GridBypass()): TodayStats {
+                   confirmGap: Double = CONFIRM_GAP_SECONDS, bypass: GridBypass = GridBypass(), ratedWh: Double? = null): TodayStats {
         var charge = 0.0
         var discharge = 0.0
         var inWh = 0.0
@@ -158,24 +192,22 @@ object HistoryMath {
         var inEst = 0.0
         var outEst = 0.0
         val midnight = localMidnight(now)
+        val states = GridHysteresis.lightStates(gridPoints(rows), thresholdW, confirmGap, bypass, now)
+        val marks = passthroughMarks(rows, thresholdW, bypass, ratedWh, states)
         stateSpans(rows, midnight, now).forEach { s ->
             val span = s.t1 - s.t0
-            when (s.sample.flowDir) {
+            val flow = rowFlow(s.sample, s.sample.ts in marks)
+            when (flow.direction) {
                 "charging" -> charge += span
                 "discharging" -> discharge += span
             }
-            var power = measuredBatteryW(s.sample)
-            var estimated = false
-            if (power == null && (s.sample.flowDir == "charging" || s.sample.flowDir == "discharging")) {
-                power = s.sample.flowW?.takeIf(Double::isFinite)
-                estimated = true
-            }
+            val power = flow.powerW
             if (power != null && power != 0.0) {
                 val wh = abs(power) * span / 3600.0
-                if (power > 0) { inWh += wh; if (estimated) inEst += wh } else { outWh += wh; if (estimated) outEst += wh }
+                if (power > 0) { inWh += wh; if (flow.estimated) inEst += wh } else { outWh += wh; if (flow.estimated) outEst += wh }
             }
         }
-        val timeline = gridTimeline(rows, midnight, now, thresholdW, confirmGap, bypass)
+        val timeline = GridHysteresis.timeline(gridPoints(rows), midnight, now, thresholdW, confirmGap, MAX_GAP_SECONDS, bypass, states)
         val off = timeline.filter { it.state == "off" }.sumOf { it.end - it.start }
         return TodayStats(Math.round(charge), Math.round(discharge), Math.round(off), Math.round(inWh * 10.0) / 10.0,
             Math.round(outWh * 10.0) / 10.0, inEst > 1.0, outEst > 1.0, timeline)
@@ -273,6 +305,8 @@ object HistoryMath {
         loadStats: Pair<Double?, Double> = null to 0.0,
         /** Bypass setting + learned flag for the light timeline (see [GridHysteresis]). */
         bypass: GridBypass = GridBypass(),
+        /** Rated capacity (Wh): one SOC step for the capacity-flat pass-through guard (null = from the rows). */
+        ratedWh: Double? = null,
     ): JSONObject {
         val (energy, covered) = integral(intervals(rows, now - WINDOW_SECONDS))
         val average = if (covered >= MIN_AVG_COVERAGE_SECONDS) Math.round(energy / covered * 10.0) / 10.0 else null
@@ -291,7 +325,7 @@ object HistoryMath {
             .put("backup_energy_today_wh", if (today.isNotEmpty()) Math.round(todayWs / 3600.0 * 10.0) / 10.0 else JSONObject.NULL)
             .put("temperature_c", temperatureC?.takeIf(Double::isFinite) ?: JSONObject.NULL)
             .put("soc_history", history)
-            .put("today", todayStats(rows, now, thresholdW, bypass = bypass).let { t ->
+            .put("today", todayStats(rows, now, thresholdW, bypass = bypass, ratedWh = ratedWh).let { t ->
                 val outages = outageDetails(rows, t.timeline, now)
                 JSONObject().put("charge_seconds", t.chargeSeconds).put("discharge_seconds", t.dischargeSeconds)
                     .put("outages", JSONArray().apply { outages.forEach { put(outageJson(it)) } })
@@ -353,13 +387,14 @@ object HistoryMath {
         }
 
     /** Charge sessions over [start, now], oldest first: runs ≤ 10 min apart merge, standby top-ups dropped. */
-    fun chargeSessions(rows: List<HistorySample>, start: Double, now: Double): List<ChargeSession> {
+    fun chargeSessions(rows: List<HistorySample>, start: Double, now: Double, marks: Set<Double>? = null): List<ChargeSession> {
         data class Acc(val a: Double, var b: Double, var wh: Double, var est: Double, var active: Double)
         val sessions = mutableListOf<Acc>()
         stateSpans(rows, start, now).forEach { s ->
             if (s.sample.flowDir != "charging") return@forEach
-            var power = measuredBatteryW(s.sample)
-            var estimated = false
+            val flow = rowFlow(s.sample, marks?.let { s.sample.ts in it })
+            var power = flow.powerW
+            var estimated = flow.estimated
             if (power == null || power <= 0) { power = s.sample.flowW?.takeIf(Double::isFinite); estimated = true }
             val wh = (power ?: 0.0).coerceAtLeast(0.0) * (s.t1 - s.t0) / 3600.0
             val cur = sessions.lastOrNull()
@@ -380,14 +415,16 @@ object HistoryMath {
 
     /** «Статистика» for today and the previous [days] − 1 Kyiv days (direct mode: 2, the 48 h history). */
     fun stats(rows: List<HistorySample>, now: Double, days: Int = 2, thresholdW: Double = BACKUP_DRAW_THRESHOLD_W,
-              confirmGap: Double = CONFIRM_GAP_SECONDS, bypass: GridBypass = GridBypass()): StatsReport {
+              confirmGap: Double = CONFIRM_GAP_SECONDS, bypass: GridBypass = GridBypass(), ratedWh: Double? = null): StatsReport {
         val today = Instant.ofEpochMilli(ms(now)).atZone(kyiv).toLocalDate()
         val starts = (0 until days).map { today.minusDays(it.toLong()).atStartOfDay(kyiv).toEpochSecond().toDouble() }
         val first = starts.last()
-        val timeline = gridTimeline(rows, first, now, thresholdW, confirmGap, bypass)
+        val states = GridHysteresis.lightStates(gridPoints(rows), thresholdW, confirmGap, bypass, now)
+        val marks = passthroughMarks(rows, thresholdW, bypass, ratedWh, states)
+        val timeline = GridHysteresis.timeline(gridPoints(rows), first, now, thresholdW, confirmGap, MAX_GAP_SECONDS, bypass, states)
         val offSpans = timeline.filter { it.state == "off" }
         val outages = outageDetails(rows, timeline, now)
-        val charges = chargeSessions(rows, first, now)
+        val charges = chargeSessions(rows, first, now, marks)
         val perDay = starts.mapIndexed { i, a ->
             val b = if (i == 0) now else starts[i - 1]
             val off = offSpans.sumOf { (minOf(it.end, b) - maxOf(it.start, a)).coerceAtLeast(0.0) }
@@ -398,8 +435,7 @@ object HistoryMath {
                 val span = s.t1 - s.t0
                 val w = s.sample.offgridW?.takeIf(Double::isFinite)
                 if (w != null && w > 0 && offSpans.any { it.start <= s.t0 && s.t0 < it.end }) backup += w * span / 3600.0
-                var power = measuredBatteryW(s.sample)
-                if (power == null && (s.sample.flowDir == "charging" || s.sample.flowDir == "discharging")) power = s.sample.flowW?.takeIf(Double::isFinite)
+                val power = rowFlow(s.sample, s.sample.ts in marks).powerW
                 if (power != null && power > 0) charge += power * span / 3600.0
                 if (power != null && power < 0) discharge += -power * span / 3600.0
             }

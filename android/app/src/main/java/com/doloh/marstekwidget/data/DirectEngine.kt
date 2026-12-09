@@ -69,6 +69,8 @@ class HistoryStore(context: Context) {
 object DirectEngine {
     /** Every poll is stored (the light hysteresis replays them); only near-duplicates from a widget + app poll are skipped. */
     private const val HISTORY_EVERY_S = 10.0
+    /** Polls looked at by the capacity-flat guard (2 SOC steps at ≥ 50 W take ≤ 2 h). */
+    private const val CAPACITY_FLAT_KEEP_SECONDS = 7200.0
     private val lastAnswers = mutableMapOf<String, RpcResult.Ok>()
     private var lastFullAt = 0L
     private var lastHistoryTs = 0.0
@@ -194,9 +196,17 @@ object DirectEngine {
         }
         val (tracker, signal) = GridHysteresis.replay(points, settings.backupThresholdW, HistoryMath.CONFIRM_GAP_SECONDS, bypass)
         if (bypassMode == GridBypass.AUTO && tracker.bypassLoadSeen && !bypass.seen) rememberBypassSeen(context, host, settings.devicePort)
-        val bypassNow = es != null && tracker.bypassActive && tracker.state == "on"
+        // The light shown is ON while the backup output draws → that draw is grid pass-through (confirmed bypass or a
+        // learned-bypass pending loss) — the same decision as the light, not only the tracker's bypassActive, which
+        // every background poll gap resets (1.4.19 field report: «Світло є» + «Розряджається 1,6 кВт» at 100 %).
+        val bypassNow = es != null && GridHysteresis.lightPassthrough(tracker.state, offgrid, settings.backupThresholdW, bypassMode)
+        // Physical guard: bat_wh flat under a backup draw worth ≥ 2 SOC steps → the battery is not paying for it.
+        val capacityFlat = es != null && runCatching {
+            val recent = points.filter { nowS - it.ts <= CAPACITY_FLAT_KEEP_SECONDS }
+            GridHysteresis.capacityFlatNow(recent, GridHysteresis.socQuantum(ratedForEta, before.takeLast(500).map { it.soc to it.batWh }))
+        }.getOrDefault(false)
         val flow = BatteryFlowCalculator.calculate(trimmed, capacity, ratedForEta, ongridW = ongrid, offgridW = offgrid,
-            bypassActive = bypassNow)
+            bypassActive = bypassNow, capacityFlat = capacityFlat)
 
         val socValue = bat.optDouble("soc", Double.NaN).takeIf(Double::isFinite)
         val sample = HistorySample(nowS, socValue?.toInt(), capacity, flow.powerW.takeIf { flow.available }, flow.direction,
@@ -273,11 +283,12 @@ object DirectEngine {
             settings.backupThresholdW, chart,
             loadStats = LoadStatsAccumulator.stats(prefs(context).getString("load_stats", null),
                 LoadStatsAccumulator.windowStart(java.time.LocalDate.now(KYIV))),
-            bypass = GridBypass(bypassMode, bypassMode != GridBypass.NO && (bypass.seen || tracker.bypassLoadSeen)))
+            bypass = GridBypass(bypassMode, bypassMode != GridBypass.NO && (bypass.seen || tracker.bypassLoadSeen)),
+            ratedWh = ratedForEta)
         val root = DirectStatusComposer.compose(
             results, flow, outage, insights, Instant.ofEpochMilli(nowMs).toString(), settings.deviceModel,
             fallbackRatedWh = settings.ratedCapacityWh,
-            gridDraw = if (es != null) GridDrawCalculator.compute(ongrid, offgrid, grid, bypassNow, flow.method) else null,
+            gridDraw = if (es != null) GridDrawCalculator.compute(ongrid, offgrid, grid, bypassNow || capacityFlat, flow.method) else null,
         )
         runCatching { rememberGood(context, settings, root, nowMs) }
         return DirectPoll.Ok(root)

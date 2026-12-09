@@ -64,7 +64,7 @@ class StatusGridDrawTests(unittest.TestCase):
     def _reset(self):
         p = self.poller
         p.detector, p.initial_journaled = None, False
-        p.grid, p.grid_seeded, p.bypass_seen_cache = None, False, None
+        p.grid, p.grid_seeded, p.bypass_seen_cache, p.recent_points = None, False, None, None
         p.load_stats = p.load_stats_at = None
         p.battery_samples.clear()
 

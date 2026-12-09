@@ -58,8 +58,9 @@ object BatteryFlowCalculator {
     /**
      * Battery power from the AC ports and whether the backup draw was left out as UPS pass-through.
      * The backup draw is battery output ONLY without the grid: while the grid charges the battery
-     * (`ongrid` < [GridHysteresis.GRID_CHARGE_W], −50 W) or the bypass is known active ([bypassActive] = the light
-     * tracker's bypass_now) the station feeds the backup port from the grid and cannot discharge at the same time
+     * (`ongrid` < [GridHysteresis.GRID_CHARGE_W], −50 W) or the bypass is known active ([bypassActive]: the light is ON
+     * while the backup draws, [GridHysteresis.lightPassthrough], or bat_wh stayed flat under it,
+     * [GridHysteresis.capacityFlatNow]) the station feeds the backup port from the grid and cannot discharge at the same time
      * (Venus E 3.0 field report: −500 W + 1500 W backup showed «Розряджається 1 кВт» while charging at 500 W).
      * Same rules as server history.ac_battery_power (keep in sync).
      */
@@ -84,10 +85,14 @@ object BatteryFlowCalculator {
     fun calculate(
         samples: List<CapacitySample>, batteryCapacityWh: Double?, ratedCapacityWh: Double?,
         ongridW: Double? = null, offgridW: Double? = null, bypassActive: Boolean = false,
+        /** bat_wh flat under a draw worth ≥ 2 SOC steps ([GridHysteresis.capacityFlatNow]): the draw is pass-through;
+         *  with ongrid ≈ 0 the trend decides and the method reads «capacity_flat_passthrough» (server: capacity_flat). */
+        capacityFlat: Boolean = false,
     ): BatteryFlow {
         val clean = samples.filter { it.t.isFinite() && it.wh.isFinite() }
         val empty = BatteryFlow(false, null, "unknown", 0, 0, "collecting_samples", null, null)
-        val (measured, passthrough) = measuredAc(ongridW, offgridW, bypassActive)
+        val (measured, passthrough) = measuredAc(ongridW, offgridW, bypassActive || capacityFlat)
+        val flatOnly = passthrough && capacityFlat && !bypassActive && !measuredAc(ongridW, offgridW).second
         var base: BatteryFlow
         var power: Double
         if (measured != null) {
@@ -147,6 +152,7 @@ object BatteryFlowCalculator {
                 dischargeEta = if (available <= 0.5) 0.0 else available / abs(power) * 3600.0
             }
         }
+        if (flatOnly && measured == null) base = base.copy(method = "capacity_flat_passthrough")
         return base.copy(
             available = true,
             powerW = Math.round(power * 10.0) / 10.0,

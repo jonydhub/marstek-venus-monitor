@@ -33,7 +33,7 @@ class PollerJournalTests(unittest.TestCase):
             p.start()
         poller.detector = None
         poller.initial_journaled = False
-        poller.grid, poller.grid_seeded = None, False
+        poller.grid, poller.grid_seeded, poller.recent_points = None, False, None
 
     def tearDown(self):
         for p in self.patches:
