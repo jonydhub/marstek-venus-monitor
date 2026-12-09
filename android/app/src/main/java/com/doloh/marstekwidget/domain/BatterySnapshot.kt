@@ -34,6 +34,10 @@ data class BatterySnapshot(
     val insightsJson: String? = null,
     /** The server/poller got no answer from the battery (ES status failed or `connection.lost`): light is unknown. */
     val batteryLinkLost: Boolean = false,
+    /** grid_draw.w: grid charge + UPS-bypass pass-through (light on only), see server history.grid_draw. */
+    val gridDrawWatts: Double? = null,
+    /** grid_draw.passthrough_w: the backup load fed from the grid; 0 = the total equals the charge power. */
+    val gridDrawPassthroughWatts: Double? = null,
 ) {
     val powerOutage: PowerOutageInfo? by lazy {
         powerOutageJson?.let { raw -> runCatching { PowerOutageParser.parse(JSONObject(raw)) }.getOrNull() }
@@ -69,6 +73,7 @@ object BatterySnapshotParser {
         val mode = methods.optJSONObject("ES.GetMode")?.optJSONObject("data") ?: JSONObject()
         val meter = methods.optJSONObject("EM.GetStatus")?.optJSONObject("data") ?: JSONObject()
         val flow = root.optJSONObject("battery_flow") ?: JSONObject()
+        val gridDraw = root.optJSONObject("grid_draw")
 
         val direction = if (flow.optBoolean("available", false)) {
             BatteryDirection.fromApi(flow.optString("direction").takeIf(String::isNotBlank))
@@ -114,6 +119,8 @@ object BatterySnapshotParser {
             // Server ≥ 1.2 reports 3 failed polls in a row as `connection.lost`; older servers only per-method `ok`.
             batteryLinkLost = root.optJSONObject("connection")?.optBoolean("lost", false)
                 ?: (methods.optJSONObject("ES.GetStatus")?.let { it.has("ok") && !it.optBoolean("ok", true) } == true),
+            gridDrawWatts = gridDraw?.optFiniteDouble("w"),
+            gridDrawPassthroughWatts = gridDraw?.optFiniteDouble("passthrough_w"),
         )
     }
 

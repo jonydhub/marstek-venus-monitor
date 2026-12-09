@@ -1,4 +1,4 @@
-const CACHE_NAME = 'marstek-shell-v31';
+const CACHE_NAME = 'marstek-shell-v32';
 const SHELL = [
   '/',
   '/app.js',

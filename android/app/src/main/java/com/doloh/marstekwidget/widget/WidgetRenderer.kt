@@ -23,6 +23,7 @@ import com.doloh.marstekwidget.domain.BatteryDisplayFormatter
 import com.doloh.marstekwidget.domain.BatterySnapshot
 import com.doloh.marstekwidget.domain.BatteryWarning
 import com.doloh.marstekwidget.domain.BatteryWarningResolver
+import com.doloh.marstekwidget.domain.GridDrawText
 import com.doloh.marstekwidget.domain.GridState
 import com.doloh.marstekwidget.domain.LightKind
 import com.doloh.marstekwidget.domain.LightStatusResolver
@@ -217,7 +218,7 @@ object WidgetRenderer {
                 renderCapacity(views, context, snapshot, options, full = true, widthDp = size.first)
                 renderLines(views, context, shape, summary, warning, input)
                 renderPowerBlock(views, context, snapshot, summary, input)
-                renderFlows(views, context, snapshot, options)
+                renderFlows(views, context, shape, snapshot, options, linkLost, size.first)
             }
         }
         if (shape.showsToday) renderToday(views, context, snapshot, size.first, if (shape == WidgetShape.XLARGE) 15f else 11f)
@@ -571,12 +572,35 @@ object WidgetRenderer {
         views.setTextColor(R.id.widget_power_reserve, toneColor(reserveLine?.tone ?: SummaryTone.NEUTRAL, Color.rgb(201, 213, 220)))
     }
 
-    private fun renderFlows(views: RemoteViews, context: Context, snapshot: BatterySnapshot?, options: WidgetDisplayOptions) {
-        val gridText = context.getString(R.string.widget_grid_power, BatteryDisplayFormatter.formatSignedWatts(snapshot?.gridPowerWatts))
+    private fun renderFlows(views: RemoteViews, context: Context, shape: WidgetShape, snapshot: BatterySnapshot?,
+                            options: WidgetDisplayOptions, linkLost: Boolean, widthDp: Float) {
+        var gridText = context.getString(R.string.widget_grid_power, BatteryDisplayFormatter.formatSignedWatts(snapshot?.gridPowerWatts))
+        val backup = snapshot?.insights?.backupOutputWatts ?: snapshot?.offgridPowerWatts
+        var backupText = context.getString(R.string.widget_backup_power_short, BatteryDisplayFormatter.formatSignedWatts(backup))
+        // «Разом» between them: grid charge + UPS-bypass pass-through (GridDrawText; only with a pass-through part).
+        val total = GridDrawText.shownWatts(snapshot, linkLost)?.takeIf { options.showGridPower && options.showBackupPower }
+        var drawText = ""
+        if (total != null) {
+            val metrics = context.resources.displayMetrics
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                    if (shape == WidgetShape.XLARGE) 16f else 11f, metrics)
+            }
+            // root padding start+end, the row's end margin (widget_shape_large / _xlarge) and 8 dp slack: Paint widths
+            // run a few px under the rendered text (250 dp preview: «Разом 2000 Вт» measured as fitting was cut)
+            val paddingDp = (if (shape == WidgetShape.XLARGE) 20f + 12f + 6f else 14f + 8f + 6f) + 8f
+            GridDrawText.flowRow(snapshot?.gridPowerWatts, backup, total, (widthDp - paddingDp) * metrics.density,
+                4f * metrics.density, paint::measureText)?.let { row ->
+                gridText = row.grid
+                backupText = row.backup
+                drawText = row.total
+            }
+        }
+        // always VISIBLE (weight 1): empty, it is the spacer that keeps «Резерв» at the end of the row
+        views.setTextViewText(R.id.widget_grid_draw, drawText)
         views.setTextViewText(R.id.widget_grid_power, gridText)
         views.setContentDescription(R.id.widget_grid_power, context.getString(R.string.widget_grid_power_accessibility, gridText))
-        val backup = snapshot?.insights?.backupOutputWatts ?: snapshot?.offgridPowerWatts
-        views.setTextViewText(R.id.widget_backup_power, context.getString(R.string.widget_backup_power_short, BatteryDisplayFormatter.formatSignedWatts(backup)))
+        views.setTextViewText(R.id.widget_backup_power, backupText)
         views.setViewVisibility(R.id.widget_grid_power, visibility(options.showGridPower))
         views.setViewVisibility(R.id.widget_backup_power, visibility(options.showBackupPower))
         views.setViewVisibility(R.id.widget_flow_sources_group, visibility(options.showGridPower || options.showBackupPower))

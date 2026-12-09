@@ -101,6 +101,8 @@ class WidgetPreferences(context: Context) {
             .putNullable("powerOutageJson", snapshot.powerOutageJson)
             .putNullable("insightsJson", snapshot.insightsJson)
             .put("batteryLinkLost", snapshot.batteryLinkLost)
+            .putNullable("gridDrawW", snapshot.gridDrawWatts)
+            .putNullable("gridDrawPassthroughW", snapshot.gridDrawPassthroughWatts)
         prefs.edit()
             .putString(KEY_SNAPSHOT, value.toString())
             .putLong(KEY_FETCHED_AT, System.currentTimeMillis())
@@ -143,6 +145,8 @@ class WidgetPreferences(context: Context) {
                 powerOutageJson = json.optString("powerOutageJson").takeIf { it.isNotBlank() && it != "null" },
                 insightsJson = json.optString("insightsJson").takeIf { it.isNotBlank() && it != "null" },
                 batteryLinkLost = json.optBoolean("batteryLinkLost", false),
+                gridDrawWatts = json.optNullableDouble("gridDrawW"),
+                gridDrawPassthroughWatts = json.optNullableDouble("gridDrawPassthroughW"),
             )
         } catch (_: Exception) {
             null

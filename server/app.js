@@ -118,6 +118,19 @@ function powerBadge(flow = {}) {
   const value = watts < 999.5 ? `${Math.round(watts)}\u00A0Вт` : `${(watts / 1000).toLocaleString('uk-UA', {minimumFractionDigits: 1, maximumFractionDigits: 1})}\u00A0кВт`;
   return {text: `${charging ? '↑' : '↓'}\u00A0${flow.estimated === false ? '' : '≈\u00A0'}${value}`, charging};
 }
+/**
+ * «З мережі 2,1 кВт» under the hero status: battery charge + the backup load the UPS bypass passes through (server
+ * grid_draw). Only with light and a pass-through part — charge alone is already the battery power. Same rules as
+ * Android GridDrawText (keep in sync).
+ */
+function gridDrawText(data, lightState) {
+  const d = data?.grid_draw;
+  if (lightState !== 'on' || !d || d.w === null || d.passthrough_w === null) return '';
+  const watts = Number(d.w), through = Number(d.passthrough_w);
+  if (!Number.isFinite(watts) || !Number.isFinite(through) || through <= 0) return '';
+  const value = watts < 999.5 ? `${Math.round(watts)}\u00A0Вт` : `${(watts / 1000).toLocaleString('uk-UA', {minimumFractionDigits: 1, maximumFractionDigits: 1})}\u00A0кВт`;
+  return `З мережі ${value}`;
+}
 function renderBatteryFlow(flow = {}) {
   const badge = powerBadge(flow), badgeEl = $('soc-power');
   if (badgeEl) {
@@ -1164,6 +1177,8 @@ function renderHero(data, bat, socValue, fetchFailed = false) {
   if (subEl) subEl.hidden = Boolean(suff.verdict && light.state === 'on');
   const fc = $('hero-forecast');  // «Запасу на …» = the reserve the verdict already judges
   if (fc) fc.hidden = Boolean(suff.verdict && light.state === 'on' && fc.textContent.startsWith('Запасу на'));
+  const drawEl = $('hero-grid-draw');
+  if (drawEl) { const text = gridDrawText(data, light.state); drawEl.hidden = !text; drawEl.textContent = text; }
   hero.dataset.state = light.state;
   const modeChip = $('mode-chip');
   if (modeChip) {

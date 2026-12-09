@@ -18,6 +18,7 @@ object DirectStatusComposer {
         collectedAt: String,
         model: String?,
         fallbackRatedWh: Double? = null,
+        gridDraw: GridDraw? = null,
     ): JSONObject {
         val methods = JSONObject()
         results.forEach { (method, result) ->
@@ -34,6 +35,9 @@ object DirectStatusComposer {
             .put("collected_at", collectedAt)
             .put("methods", methods)
             .put("battery_flow", flow.toJson())
+            // same field as the server's /api/status: grid charge + UPS-bypass pass-through, light on only
+            .put("grid_draw_w", gridDraw?.watts ?: JSONObject.NULL)
+            .put("grid_draw", gridDraw?.toJson() ?: JSONObject.NULL)
             .putOpt("power_outage", powerOutage)
             .putOpt("insights", insights)
     }

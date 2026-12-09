@@ -6,6 +6,7 @@ import com.doloh.marstekwidget.direct.CapacitySample
 import com.doloh.marstekwidget.direct.DeviceInfo
 import com.doloh.marstekwidget.direct.DirectStatusComposer
 import com.doloh.marstekwidget.direct.GridBypass
+import com.doloh.marstekwidget.direct.GridDrawCalculator
 import com.doloh.marstekwidget.direct.GridHysteresis
 import com.doloh.marstekwidget.direct.GridPoint
 import com.doloh.marstekwidget.direct.LoadStatsAccumulator
@@ -193,8 +194,9 @@ object DirectEngine {
         }
         val (tracker, signal) = GridHysteresis.replay(points, settings.backupThresholdW, HistoryMath.CONFIRM_GAP_SECONDS, bypass)
         if (bypassMode == GridBypass.AUTO && tracker.bypassLoadSeen && !bypass.seen) rememberBypassSeen(context, host, settings.devicePort)
+        val bypassNow = es != null && tracker.bypassActive && tracker.state == "on"
         val flow = BatteryFlowCalculator.calculate(trimmed, capacity, ratedForEta, ongridW = ongrid, offgridW = offgrid,
-            bypassActive = es != null && tracker.bypassActive && tracker.state == "on")
+            bypassActive = bypassNow)
 
         val socValue = bat.optDouble("soc", Double.NaN).takeIf(Double::isFinite)
         val sample = HistorySample(nowS, socValue?.toInt(), capacity, flow.powerW.takeIf { flow.available }, flow.direction,
@@ -275,6 +277,7 @@ object DirectEngine {
         val root = DirectStatusComposer.compose(
             results, flow, outage, insights, Instant.ofEpochMilli(nowMs).toString(), settings.deviceModel,
             fallbackRatedWh = settings.ratedCapacityWh,
+            gridDraw = if (es != null) GridDrawCalculator.compute(ongrid, offgrid, grid, bypassNow, flow.method) else null,
         )
         runCatching { rememberGood(context, settings, root, nowMs) }
         return DirectPoll.Ok(root)

@@ -58,6 +58,7 @@ import com.doloh.marstekwidget.domain.BatteryDisplayFormatter
 import com.doloh.marstekwidget.domain.BatterySnapshot
 import com.doloh.marstekwidget.domain.BatteryWarning
 import com.doloh.marstekwidget.domain.BatteryWarningResolver
+import com.doloh.marstekwidget.domain.GridDrawText
 import com.doloh.marstekwidget.domain.GridState
 import com.doloh.marstekwidget.domain.Alert
 import com.doloh.marstekwidget.domain.AlertGroup
@@ -107,6 +108,8 @@ class MainActivity : Activity() {
     private lateinit var lightHeadline: TextView
     private lateinit var modeChip: TextView
     private lateinit var stateLine: TextView
+    private lateinit var gridDrawLine: TextView
+    private lateinit var gridDrawRow: View
     private lateinit var capacityLine: TextView
     private lateinit var socProgress: SocBarView
     private lateinit var etaLine: TextView
@@ -414,6 +417,9 @@ class MainActivity : Activity() {
         stateColumn.addView(lightRow)
         stateLine = label(getString(R.string.main_dashboard_loading), 12f, MUTED, true).apply { setPadding(0, dp(3), 0, 0) }
         stateColumn.addView(stateLine)
+        // «З мережі 2,1 кВт»: charge + UPS-bypass pass-through (GridDrawText), only when it differs from the big power.
+        gridDrawLine = label("", 11f, MUTED, false).apply { setPadding(0, dp(2), 0, 0); maxLines = 1; visibility = View.GONE }
+        stateColumn.addView(gridDrawLine)
         heroRow.addView(stateColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(heroRow)
         socProgress = SocBarView(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -521,6 +527,9 @@ class MainActivity : Activity() {
         flowCard.addView(sectionTitle(getString(R.string.main_details_title), R.drawable.ic_ui_flow))
         flowCard.addView(metricRow("battery", R.string.main_battery_flow, "temperature", R.string.main_temperature))
         flowCard.addView(metricRow("backup", R.string.main_backup, "grid", R.string.main_grid), rowMargin())
+        // odd tile → a full-width row of its own, only while the light is on (grid_draw present)
+        gridDrawRow = metricColumn(getString(R.string.main_grid_draw), "gridDraw").apply { visibility = View.GONE }
+        flowCard.addView(gridDrawRow, rowMargin())
         flowCard.addView(metricRow("backupAvg", R.string.main_backup_avg, "backupToday", R.string.main_backup_today), rowMargin())
 
         // Journal entry point: last events + «Відкрити журнал».
@@ -758,6 +767,9 @@ class MainActivity : Activity() {
             else -> summary?.batteryState?.takeIf { light.kind != LightKind.OFF } ?: directionWord(snapshot)
         }
         stateLine.setTextColor(if (warning != null && warning != BatteryWarning.HIGH_POWER) AMBER else MUTED)
+        val gridDraw = GridDrawText.hero(snapshot, linkLost)
+        gridDrawLine.visibility = if (gridDraw != null) View.VISIBLE else View.GONE
+        gridDrawLine.text = gridDraw.orEmpty()
 
         // One big line: runtime during an outage, ETA while moving, «Заряджено» when full, reserve when idle.
         val reserve = summary?.lines?.firstOrNull { it.kind == SummaryLineKind.RESERVE }
@@ -894,6 +906,9 @@ class MainActivity : Activity() {
         })
         metricValues["temperature"]?.text = temperature ?: "—"
         metricValues["grid"]?.text = BatteryDisplayFormatter.formatSignedWatts(snapshot?.gridPowerWatts)
+        val gridDrawTile = GridDrawText.tile(snapshot, state == WidgetFetchState.ERROR)
+        gridDrawRow.visibility = if (gridDrawTile != null) View.VISIBLE else View.GONE
+        metricValues["gridDraw"]?.text = gridDrawTile ?: "—"
         metricValues["backup"]?.text = BatteryDisplayFormatter.formatSignedWatts(snapshot?.insights?.backupOutputWatts ?: snapshot?.offgridPowerWatts)
         // Mean of REAL load only (pauses at 0 Вт excluded), and only once ≥ 30 min of load is behind it — the old 24 h
         // average counted every idle hour and read a misleading «7 Вт».

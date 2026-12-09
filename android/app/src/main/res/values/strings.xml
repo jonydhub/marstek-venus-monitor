@@ -156,6 +156,7 @@
     <string name="main_grid_sign_note">Знак показано як у відповіді API; напрямок імпорту/експорту не визначено.</string>
     <string name="main_battery_flow">Потужність батареї · оцінка</string>
     <string name="main_backup">Резервний вихід</string>
+    <string name="main_grid_draw">З мережі · разом</string>
     <string name="main_eta_title">Оцінка часу</string>
 
     <string name="main_ct_connected">підключено</string>

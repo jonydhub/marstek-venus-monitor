@@ -249,6 +249,26 @@ def ac_battery_power(ongrid_w, offgrid_w, bypass_active=False):
     return -ongrid - offgrid, passthrough
 
 
+def grid_draw(ongrid_w, offgrid_w, light, bypass_active=False, flow_method=None):
+    """Total power the station takes from the grid now → {"w", "charge_w", "passthrough_w"} or None.
+
+    Only while the light is on (``light`` == "on" from the light tracker); off / unknown → None. ``charge_w`` = grid →
+    battery (−ongrid, ≥ 10 W); ``passthrough_w`` = the backup load the UPS bypass feeds from the grid (offgrid ≥ 10 W)
+    when ac_battery_power leaves it out of the battery flow (grid charging below −50 W or ``bypass_active`` = the
+    tracker's bypass_now) or the flow method says so; otherwise the battery inverter feeds the backup port → 0.
+    ongrid > 0 (battery → grid side) adds nothing. Venus E 3.0: −498 / +1569 → 2067 W (Marstek app: Grid 498 W,
+    Backup 1.57 kW). Same rules as Android GridDrawCalculator.compute (keep in sync).
+    """
+    if light != "on":
+        return None
+    ongrid, offgrid = _finite(ongrid_w), _finite(offgrid_w)
+    charge = -ongrid if ongrid is not None and -ongrid >= MEASURED_MIN_W else 0.0
+    passthrough = flow_method == "measured_ac_power_bypass" or ac_battery_power(ongrid_w, offgrid_w, bypass_active)[1]
+    through = offgrid if passthrough and offgrid is not None and offgrid >= MEASURED_MIN_W else 0.0
+    half_up = lambda v: int(math.floor(v + 0.5))  # noqa: E731 — same as Kotlin Math.round
+    return {"w": half_up(charge + through), "charge_w": half_up(charge), "passthrough_w": half_up(through)}
+
+
 def _measured_battery_w(row):
     """Battery power from the AC ports (+ charging, − discharging) like ac_battery_power, or None.
 

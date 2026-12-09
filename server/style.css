@@ -251,6 +251,7 @@ body{margin:0;color:var(--text);font:15px/1.45 Inter,ui-sans-serif,system-ui,-ap
 .report-table .stats-row:not(.head) span:nth-child(2){color:var(--text);font-weight:600}
 .report-table{max-width:620px}
 .hero-forecast[hidden]{display:none}
+.hero-grid-draw{margin:0 0 2px;color:#a9b8c3;font-size:13px;font-weight:500}.hero-grid-draw[hidden]{display:none}
 
 /* «Інші графіки» (extra schedules) */
 .extra-schedules{margin-top:12px;padding-top:10px;border-top:1px solid rgba(176,193,217,.14)}

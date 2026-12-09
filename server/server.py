@@ -25,7 +25,7 @@ import gridstate
 import report as report_module
 from sufficiency import from_status as sufficiency_from_status
 from history import (day_starts, week_light, stats as history_stats, counters as history_counters, LOAD_STATS_WINDOW_SECONDS, HistoryStore, backup_load_stats, compute_insights,
-                     measured_backup_load, smoothed_backup_load, ac_battery_power)
+                     measured_backup_load, smoothed_backup_load, ac_battery_power, grid_draw)
 from outage import build_outage_service
 from netcache import CachedJsonClient
 from regions import build_region_catalog
@@ -251,6 +251,8 @@ class MarstekPoller:
             "poll_interval_seconds": POLL_SECONDS,
             "methods": {},
             "battery_flow": calculate_battery_flow([], None, None),
+            "grid_draw_w": None,
+            "grid_draw": None,
         }
         self.seq = 100
         self.battery_samples = deque(maxlen=128)
@@ -546,6 +548,11 @@ class MarstekPoller:
                 "connection": connection,
             }
             light = power_outage.get("grid_state", "unknown") if connection["ok"] else "unknown"
+            # Total taken from the grid: battery charge + the backup load the UPS bypass passes through (light on only)
+            draw = grid_draw(es.get("ongrid_power"), es.get("offgrid_power"), light, bypass_active=bypass_now,
+                             flow_method=battery_flow.get("method")) if es else None
+            self.data["grid_draw"] = draw
+            self.data["grid_draw_w"] = draw["w"] if draw else None
             try:  # «Чи вистачить» + charge advice (sufficiency.py) — read by the web hero and the Telegram alert
                 self.data["sufficiency"] = sufficiency_from_status(self.data, time.time(), light)
             except Exception as exc:
@@ -765,7 +772,8 @@ def apply_settings(settings, poll_seconds=None):
         if changed_device:
             poller.battery_samples.clear()
             poller.data = {**poller.data, "methods": {}, "collected_at": None,
-                           "battery_flow": calculate_battery_flow([], None, None)}
+                           "battery_flow": calculate_battery_flow([], None, None), "grid_draw_w": None,
+                           "grid_draw": None}
         poller.data = {**poller.data, "device": {"model": "VenusE 3.0", "ip": HOST, "udp_port": PORT},
                        "poll_interval_seconds": POLL_SECONDS}
     poller.wake_event.set()
