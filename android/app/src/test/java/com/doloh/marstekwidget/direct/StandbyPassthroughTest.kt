@@ -103,9 +103,12 @@ class StandbyPassthroughTest {
             tracker = GridHysteresis.step(tracker, p.ts, p.off, p.on, 5.0, 120.0, p.wh).first
             tracker!!.state to tracker!!.bypassActive
         }
+        // 1.4.19: bypassActive was false at every background poll. Since the gap-tolerant window (quantized outage fix)
+        // the background poll integrates the 15-min gap and confirms the flat battery as bypass.
         assertEquals("on" to false, flags[60])      // first load poll: pending loss
-        assertEquals("on" to false, flags[60 + 9])  // background poll 15 min later: window reset
+        assertEquals("on" to true, flags[60 + 9])   // background poll 15 min later: flat over 397 Wh → bypass
         assertTrue(GridHysteresis.lightPassthrough("on", 1590.0))
+        assertFalse(GridHysteresis.lightPassthrough("on", 1590.0, discharging = true))
     }
 
     @Test

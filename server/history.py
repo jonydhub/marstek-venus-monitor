@@ -249,7 +249,7 @@ def ac_battery_power(ongrid_w, offgrid_w, bypass_active=False):
     return -ongrid - offgrid, passthrough
 
 
-def grid_draw(ongrid_w, offgrid_w, light, bypass_active=False, flow_method=None):
+def grid_draw(ongrid_w, offgrid_w, light, bypass_active=False, flow_method=None, flow_direction=None):
     """Total power the station takes from the grid now → {"w", "charge_w", "passthrough_w"} or None.
 
     Only while the light is on (``light`` == "on" from the light tracker); off / unknown → None. ``charge_w`` = grid →
@@ -257,9 +257,10 @@ def grid_draw(ongrid_w, offgrid_w, light, bypass_active=False, flow_method=None)
     when ac_battery_power leaves it out of the battery flow (grid charging below −50 W or ``bypass_active`` = the
     tracker's bypass_now) or the flow method says so; otherwise the battery inverter feeds the backup port → 0.
     ongrid > 0 (battery → grid side) adds nothing. Venus E 3.0: −498 / +1569 → 2067 W (Marstek app: Grid 498 W,
-    Backup 1.57 kW). Same rules as Android GridDrawCalculator.compute (keep in sync).
+    Backup 1.57 kW). ``flow_direction`` «discharging» (the battery supplies the load) → None: the grid can't be feeding
+    it (field report: «З мережі 204 Вт» shown during a real outage). Same rules as Android GridDrawCalculator.compute.
     """
-    if light != "on":
+    if light != "on" or flow_direction == "discharging":
         return None
     ongrid, offgrid = _finite(ongrid_w), _finite(offgrid_w)
     charge = -ongrid if ongrid is not None and -ongrid >= MEASURED_MIN_W else 0.0

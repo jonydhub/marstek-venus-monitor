@@ -24,10 +24,23 @@ plain rule above holds; for the others it would show «Світла нема» a
   *pending loss* (previous state kept) until the battery visibly discharges (D ≥ 10 Wh and D ≥ 0.4·E), then OFF,
   back-dated to the start of the window. ``ongrid`` ≈ 0 alone is NOT proof of an outage (a full battery in bypass
   does not import anything for itself);
-* the window restarts after each decision, after ~120 Wh without one, and whenever the draw stops, a poll fails, the
-  pause between answers exceeds ``confirm_gap`` or ``bat_wh`` is missing — so a long bypass draw cannot hide a later
-  outage. ``bypass="no"`` is the legacy behaviour (immediate loss, nothing learned). ``bat_power`` is not used: some
+* the window restarts after each decision, after ~120 Wh without one, when ``bat_wh`` rises above its start (a top-up
+  finished: the drop is judged from the new level) or is missing, the grid port
+  exports (``ongrid`` > +50 W: the battery pays for that too) or no answered draw came for ``WINDOW_MAX_GAP_SECONDS``
+  (30 min). It survives failed polls, the phone's 15-min background polls and (light ON) load pauses ≤ 10 min — the
+  energy E is integrated over the gaps — so a real outage seen only through sparse polls still turns the light OFF.
+  ``bypass="no"`` is the legacy behaviour (immediate loss, nothing learned). ``bat_power`` is not used: some
   firmwares omit or misreport it.
+
+Capacity resolution: some units report ``bat_capacity`` in whole SOC steps (rated/100 = 51.2 Wh on a 5.12 kWh Venus
+E; at 200 W one step takes ~15 min), others in ~5 Wh steps. The tracker learns the resolution ``wh_res`` (≈ GCD of the
+observed |Δ bat_wh|); ≥ 20 Wh = quantized, and the bypass thresholds scale with it: «no discharge» needs E ≥ 2 steps
+(30 Wh is less than one step: a real outage looked like bypass between two steps and flipped the light back ON —
+field report, Venus E 3.0 fw 151, «Світло є» for 40+ min of a real outage), a loss needs a drop of 2 steps (one step
+is the 100→99 % standby top-up dip or hours of self-consumption under a pass-through draw) and D ≥ 0.4·E, the
+inconclusive restart comes after 4 steps. A quantized loss is back-dated to where the backup energy since then ≈ D
+(``_loss_start``), not to the window start (the window may have begun long before the outage, during the pass-through
+draw).
 
 Overload trip: the station's backup output trips on an instantaneous surge (Venus E: 2.5 kVA rated, 3.5 kVA for 10 s,
 error 405). Pattern: the last backup reading was ≥ 500 W (or rising fast), then ≥ 1 poll without an answer, then the
@@ -52,6 +65,15 @@ BYPASS_MAX_DROP_RATIO = 0.25       # D < 0.25·E → the battery did not pay for
 DISCHARGE_MIN_WH = 10.0            # learned mode: an outage needs D ≥ 10 Wh (two capacity steps) …
 DISCHARGE_MIN_RATIO = 0.4          # … and D ≥ 0.4·E
 BYPASS_WINDOW_MAX_WH = 120.0       # an inconclusive window (0.25–0.4) restarts after this much expected energy
+WINDOW_MAX_GAP_SECONDS = 1800.0    # the energy window survives gaps between answered draws up to this (15-min polls)
+DRAW_PAUSE_MAX_SECONDS = 600.0     # light ON: a backup-load pause longer than this ends the window
+GRID_EXPORT_W = 50.0               # ongrid above this = the battery also feeds the grid side → no loss decision
+QUANTIZED_MIN_WH = 20.0            # capacity resolution at/above this = whole SOC steps (rated/100)
+QUANTIZED_FLAT_STEPS = 2.0         # quantized: «no discharge» needs E ≥ this many steps with bat_wh flat
+QUANTIZED_LOSS_STEPS = 2.0         # quantized: an outage needs a drop of this many steps (one = standby top-up dip)
+QUANTIZED_MAX_STEPS = 4.0          # quantized: inconclusive window restarts after this many steps of E
+RES_TOLERANCE_WH = 2.0             # |Δ bat_wh| within this of a multiple of the resolution is that multiple
+WINDOW_POINTS = 64                 # (ts, E) points kept per window for the quantized back-dating
 BYPASS_MODES = ("auto", "yes", "no")
 
 
@@ -89,6 +111,12 @@ class GridTracker:
     draw_since: float | None = None     # start of the current energy window (backup drawing, bat_wh known)
     draw_start_wh: float | None = None  # bat_wh at draw_since
     draw_wh: float = 0.0                # expected energy E of the window (Wh)
+    draw_last_ts: float | None = None   # last poll integrated into the window
+    draw_last_w: float | None = None    # backup W at draw_last_ts (0 during a pause)
+    draw_pause_since: float | None = None  # light ON: first poll of the current load pause inside the window
+    draw_pts: tuple = ()                # ((ts, E), …) of the window, oldest first (≤ WINDOW_POINTS)
+    wh_prev: float | None = None        # last answered bat_wh (any poll) — for the resolution
+    wh_res: float | None = None         # learned bat_wh resolution (Wh): ≈ GCD of the observed steps
 
 
 @dataclass(frozen=True)
@@ -120,15 +148,22 @@ def step(t: GridTracker | None, ts: float, offgrid_w, ongrid_w, bat_wh=None, *, 
     offgrid, ongrid, wh = _num(offgrid_w), _num(ongrid_w), _num(bat_wh)
     threshold = float(threshold_w)
     mode = normalize_bypass_mode(bypass)
-    if offgrid is None:
-        return (replace(t, zero_since=None, failed_since_backup=True, last_ts=ts, **_NO_WINDOW),
+    wh_prev = t.wh_prev if wh is None else wh
+    if wh is not None and t.wh_prev is not None and abs(wh - t.wh_prev) > 0.5:
+        res = merge_resolution(t.wh_res, abs(wh - t.wh_prev))
+        if res != t.wh_res:
+            t = replace(t, wh_res=res)
+    if offgrid is None:  # failed poll: breaks a zero-load run; the energy window survives (gap-tolerant)
+        return (replace(t, zero_since=None, failed_since_backup=True, last_ts=ts, wh_prev=wh_prev),
                 GridSignal(pending=t.state == "off"))
-    if t.last_ts is not None and ts - t.last_ts > confirm_gap:
-        t = replace(t, zero_since=None, **_NO_WINDOW)
+    if t.zero_since is not None and t.last_ts is not None and ts - t.last_ts > confirm_gap:
+        t = replace(t, zero_since=None)
+    if t.draw_last_ts is not None and ts - t.draw_last_ts > WINDOW_MAX_GAP_SECONDS:
+        t = replace(t, **_NO_WINDOW)
     signal = GridSignal()
     grid_import = ongrid is not None and ongrid < GRID_CHARGE_W
     if offgrid >= threshold and mode != "no":
-        t, signal = _draw(t, ts, offgrid, wh, grid_import, mode)
+        t, signal = _draw(t, ts, offgrid, ongrid, wh, grid_import, mode)
     elif offgrid >= threshold:
         lost = t.state != "off"
         t = replace(t, state="off", off_since=t.off_since if t.state == "off" and t.off_since else ts,
@@ -142,7 +177,16 @@ def step(t: GridTracker | None, ts: float, offgrid_w, ongrid_w, bat_wh=None, *, 
                     zero_since=None, tripped=False, confirmed_by="grid_charging" if was_off else t.confirmed_by)
         signal = GridSignal(returned_at=ts if was_off else None)
     elif t.state == "on":
-        t = replace(t, zero_since=None, **_NO_WINDOW)
+        if t.draw_since is not None and t.draw_last_ts is not None:
+            pause = t.draw_pause_since if t.draw_pause_since is not None else ts
+            if ts - pause > DRAW_PAUSE_MAX_SECONDS or wh is None:
+                t = replace(t, zero_since=None, **_NO_WINDOW)
+            elif wh > t.draw_start_wh + 0.5:  # bat_wh rose: the drop is judged from the new level
+                t = replace(_start_window(t, ts, 0.0, wh), zero_since=None, draw_pause_since=pause)
+            else:  # a load pause inside the window: integrate 0 W, keep the window (a fridge cycles)
+                t = _integrate(t, ts, 0.0, zero_since=None, draw_pause_since=pause)
+        elif t.zero_since is not None or t.bypass_active or t.draw_pts or t.draw_start_wh is not None:
+            t = replace(t, zero_since=None, **_NO_WINDOW)
     else:
         t = replace(t, **_NO_WINDOW)
         trip_now = None
@@ -161,29 +205,98 @@ def step(t: GridTracker | None, ts: float, offgrid_w, ongrid_w, bat_wh=None, *, 
         else:
             t = replace(t, zero_since=zero_since)
             signal = GridSignal(trip_w=trip_now, pending=t.state == "off")
-    t = replace(t, last_ts=ts, prev_backup=t.last_backup, last_backup=offgrid, failed_since_backup=False)
+    t = replace(t, last_ts=ts, prev_backup=t.last_backup, last_backup=offgrid, failed_since_backup=False,
+                wh_prev=wh_prev)
     return t, signal
 
 
-_NO_WINDOW = {"draw_since": None, "draw_start_wh": None, "draw_wh": 0.0, "bypass_active": False}
+_NO_WINDOW = {"draw_since": None, "draw_start_wh": None, "draw_wh": 0.0, "bypass_active": False, "draw_last_ts": None,
+              "draw_last_w": None, "draw_pause_since": None, "draw_pts": ()}
 
 
-def _draw(t: GridTracker, ts: float, offgrid: float, wh, grid_import: bool, mode: str):
+def merge_resolution(res, delta, tol=RES_TOLERANCE_WH):
+    """bat_wh resolution after observing one more |Δ| (Wh): ≈ GCD with ``tol`` slack, so 102.4 + 153.6 → 51.2 and
+    51 / 52 (integer rounding of 51.2-Wh steps) → 51; ~5 Wh steps stay ~5. Same as Android GridHysteresis.mergeResolution."""
+    d = _num(delta)
+    if d is None or d <= 0.5:
+        return res
+    if res is None:
+        return d
+    a, b = max(res, d), min(res, d)
+    while b > tol:
+        r = math.fmod(a, b)
+        if r <= tol or b - r <= tol:
+            return b
+        a, b = b, r
+    return b
+
+
+def quantum_of(t: GridTracker):
+    """The SOC step (Wh) when the capacity is reported in whole SOC steps (learned resolution ≥ 20 Wh), else None."""
+    res = t.wh_res
+    return res if res is not None and res >= QUANTIZED_MIN_WH else None
+
+
+def _limits(t: GridTracker):
+    """(E for «no discharge», minimum drop for a loss, E after which an inconclusive window restarts)."""
+    q = quantum_of(t)
+    if q is None:
+        return BYPASS_WINDOW_WH, DISCHARGE_MIN_WH, BYPASS_WINDOW_MAX_WH
+    return (max(BYPASS_WINDOW_WH, QUANTIZED_FLAT_STEPS * q), max(DISCHARGE_MIN_WH, (QUANTIZED_LOSS_STEPS - 0.2) * q),
+            max(BYPASS_WINDOW_MAX_WH, QUANTIZED_MAX_STEPS * q))
+
+
+def _start_window(t: GridTracker, ts: float, w: float, wh: float) -> GridTracker:
+    return replace(t, draw_since=ts, draw_start_wh=wh, draw_wh=0.0, draw_last_ts=ts, draw_last_w=w,
+                   draw_pause_since=None, draw_pts=((ts, 0.0),))
+
+
+def _integrate(t: GridTracker, ts: float, w: float, **extra) -> GridTracker:
+    """Add the energy since the last window poll (trapezoid over any gap ≤ WINDOW_MAX_GAP_SECONDS)."""
+    energy = t.draw_wh + ((t.draw_last_w or 0.0) + w) / 2.0 * max(0.0, ts - t.draw_last_ts) / 3600.0
+    pts = (t.draw_pts + ((ts, energy),))[-WINDOW_POINTS:]
+    return replace(t, draw_wh=energy, draw_last_ts=ts, draw_last_w=w, draw_pts=pts, **extra)
+
+
+def _loss_start(t: GridTracker, drop: float, since: float) -> float:
+    """Back-dating of a learned-bypass loss: the window start (fine resolution), or — quantized — the earliest window
+    poll after which the backup output delivered ≤ D (Wh). The reported drop lags the cells by < 1 step while losses and
+    the inverter's own draw make the cells fall faster than the backup output, so this lands within ~½ step of the real
+    start at 200 W (sparse polls: within one poll interval); never before the window start."""
+    q = quantum_of(t)
+    if q is None or not t.draw_pts:
+        return since
+    budget = drop
+    for ts, energy in t.draw_pts:
+        if t.draw_wh - energy <= budget:
+            return max(since, ts)
+    return since
+
+
+def _draw(t: GridTracker, ts: float, offgrid: float, ongrid, wh, grid_import: bool, mode: str):
     """The backup output draws (≥ threshold) and bypass handling is on (auto / yes): rules A and B, learned mode."""
-    # energy window: E = ∫ backup W dt since draw_since, D = bat_wh drop since then (needs bat_wh at every poll)
-    if wh is None:
-        t = replace(t, draw_since=None, draw_start_wh=None, draw_wh=0.0)
-    elif t.draw_since is None or t.draw_start_wh is None or t.last_backup is None or t.last_ts is None:
-        t = replace(t, draw_since=ts, draw_start_wh=wh, draw_wh=0.0)
+    # energy window: E = ∫ backup W dt since draw_since, D = bat_wh drop since then; gaps ≤ 30 min are integrated
+    export = ongrid is not None and ongrid > GRID_EXPORT_W
+    if wh is None or export:
+        t = replace(t, draw_since=None, draw_start_wh=None, draw_wh=0.0, draw_last_ts=None, draw_last_w=None,
+                    draw_pause_since=None, draw_pts=())
+    elif t.draw_since is None or t.draw_start_wh is None or t.draw_last_ts is None:
+        t = _start_window(t, ts, offgrid, wh)
+    elif wh > t.draw_start_wh + 0.5:
+        t = _start_window(t, ts, offgrid, wh)  # bat_wh rose (a top-up ended): judge the drop from the new level
     else:
-        t = replace(t, draw_wh=t.draw_wh + (t.last_backup + offgrid) / 2.0 * max(0.0, ts - t.last_ts) / 3600.0)
+        t = _integrate(t, ts, offgrid, draw_pause_since=None)
     window = t.draw_since is not None and t.draw_start_wh is not None
     expected = t.draw_wh if window else 0.0
     drop = (t.draw_start_wh - wh) if window else 0.0
-    restart = {"draw_since": ts, "draw_start_wh": wh, "draw_wh": 0.0} if wh is not None else {}
+    flat_wh, loss_wh, max_wh = _limits(t)
     learned = t.bypass_load_seen or mode == "yes"
     since = t.draw_since if window else ts
-    if grid_import or (window and expected >= BYPASS_WINDOW_WH and drop < BYPASS_MAX_DROP_RATIO * expected):
+
+    def restart(x):
+        return _start_window(x, ts, offgrid, wh) if wh is not None and not export else x
+
+    if grid_import or (window and expected >= flat_wh and drop < BYPASS_MAX_DROP_RATIO * expected):
         # A / B: the grid feeds the backup load (bypass) → light ON, learn it
         basis = "grid_charging" if grid_import else "bypass_no_discharge"
         was_off = t.state == "off"
@@ -191,19 +304,19 @@ def _draw(t: GridTracker, ts: float, offgrid: float, wh, grid_import: bool, mode
         t = replace(t, state="on", off_since=None, on_since=t.on_since if t.state == "on" and t.on_since else back,
                     zero_since=None, tripped=False, trip_w=None, trip_at=None,
                     confirmed_by=basis if t.state != "on" else t.confirmed_by,
-                    bypass_load_seen=mode == "auto" or t.bypass_load_seen, bypass_active=True, **restart)
-        return t, GridSignal(returned_at=back if was_off else None)
-    if window and drop >= DISCHARGE_MIN_WH and drop >= DISCHARGE_MIN_RATIO * expected:
+                    bypass_load_seen=mode == "auto" or t.bypass_load_seen, bypass_active=True)
+        return restart(t), GridSignal(returned_at=back if was_off else None)
+    if window and drop >= loss_wh and drop >= DISCHARGE_MIN_RATIO * expected:
         # the battery pays for the load → a real outage (in learned mode: confirmed only now, back-dated)
         lost = t.state != "off"
-        at = since if learned else ts
+        at = _loss_start(t, drop, since) if learned else ts
         t = replace(t, state="off", off_since=t.off_since if not lost and t.off_since else at, on_since=None,
                     zero_since=None, tripped=False, trip_w=None, trip_at=None, confirmed_by=None,
                     lost_by=("battery_discharge" if learned else "backup_draw") if lost else t.lost_by,
-                    bypass_active=False, **restart)
-        return t, GridSignal(lost=lost, lost_at=at if lost else None)
-    if window and expected >= BYPASS_WINDOW_MAX_WH:
-        t = replace(t, **restart)  # inconclusive (partly from the battery?): judge a fresh window
+                    bypass_active=False)
+        return restart(t), GridSignal(lost=lost, lost_at=at if lost else None)
+    if window and expected >= max_wh:
+        t = restart(t)  # inconclusive (partly from the battery?): judge a fresh window
     if learned and t.state != "off" and not t.bypass_active:
         # learned bypass: a new draw is not an outage until the battery visibly discharges — keep the state
         return replace(t, zero_since=None), GridSignal(pending_loss=True)
@@ -298,19 +411,63 @@ def timeline(rows, *, start, now, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=D
 
 # ---- Backup draw that is grid pass-through, not battery output (the battery flow and the day statistics) ----
 
-def light_passthrough(state, offgrid_w, *, threshold_w=DEFAULT_THRESHOLD_W, bypass="auto") -> bool:
+def light_passthrough(state, offgrid_w, *, threshold_w=DEFAULT_THRESHOLD_W, bypass="auto", discharging=False) -> bool:
     """The backup output draws while the light tracker says ON → the draw is UPS pass-through from the grid.
 
     Same decision as the light shown to the user: with bypass handling on (auto / yes) a draw keeps the light ON
     only when the tracker attributes it to the grid — confirmed (``bypass_active``) or, once bypass is learned /
     forced, as a *pending loss* until the battery visibly discharges (then OFF, and the draw is battery output).
     ``bypass="no"``: a draw always means OFF, so never pass-through here (grid charging is handled by the AC rule).
+    ``discharging``: the bat_capacity trend says the battery is falling (≥ 2 SOC steps in 30 min / the regression) —
+    then the battery pays for the draw and it is NOT pass-through, whatever the light says (field report: «Світло є» +
+    «З мережі 204 Вт» while the battery fed the backup in a real outage).
     Venus E 3.0 field report: SOC 100 %, grid present, backup 1.59 kW, ongrid 0 — light «є» but «Розряджається
-    1,6 кВт», because ``bypass_active`` is cleared by every poll gap > confirm_gap (15-min background polls) and is
+    1,6 кВт», because ``bypass_active`` was cleared by every poll gap > confirm_gap (15-min background polls) and is
     false for the first ≥ 30 Wh of every new window. Same rules as Android GridHysteresis.lightPassthrough."""
     off = _num(offgrid_w)
-    return (state == "on" and off is not None and off >= float(threshold_w)
+    return (state == "on" and off is not None and off >= float(threshold_w) and not discharging
             and normalize_bypass_mode(bypass) != "no")
+
+
+def capacity_resolution(rows):
+    """Learned bat_wh resolution of stored rows (sorted by ts) — :func:`merge_resolution` over consecutive steps."""
+    res, prev = None, None
+    for row in rows:
+        wh = _num(row.get("bat_wh"))
+        if wh is None:
+            continue
+        if prev is not None and abs(wh - prev) > 0.5:
+            res = merge_resolution(res, abs(wh - prev))
+        prev = wh
+    return res
+
+
+FALLING_WINDOW_SECONDS = 1800.0     # capacity trend window (server BATTERY_TREND_WINDOW_SECONDS / Android TREND_WINDOW)
+
+
+def capacity_falling_marks(rows):
+    """Per row (sorted by ts): True = bat_wh fell by ≥ 2 SOC steps within the previous 30 min (whole-step units only,
+    learned resolution ≥ 20 Wh) — the battery pays for the backup draw, so it is not pass-through (stats side of the
+    live trend guard; one step is the standby top-up dip). Fine-resolution units: all False (their stored flow says
+    it). Same rules as Android GridHysteresis.capacityFallingMarks."""
+    out = [False] * len(rows)
+    res = capacity_resolution(rows)
+    if res is None or res < QUANTIZED_MIN_WH:
+        return out
+    need = (QUANTIZED_LOSS_STEPS - 0.2) * res
+    window = []   # deque of (ts, wh) with decreasing wh (sliding max)
+    head = 0
+    for i, row in enumerate(rows):
+        ts, wh = _num(row.get("ts")), _num(row.get("bat_wh"))
+        if ts is None or wh is None:
+            continue
+        while head < len(window) and ts - window[head][0] > FALLING_WINDOW_SECONDS:
+            head += 1
+        while len(window) > head and window[-1][1] <= wh:
+            window.pop()
+        window.append((ts, wh))
+        out[i] = window[head][1] - wh >= need
+    return out
 
 
 CAPACITY_FLAT_QUANTA = 2.0          # a real discharge of this many SOC steps (rated/100 each) must show in bat_wh
@@ -378,16 +535,18 @@ def capacity_flat_now(rows, quantum, **kwargs) -> bool:
 def passthrough_marks(rows, *, threshold_w=DEFAULT_THRESHOLD_W, confirm_gap=DEFAULT_CONFIRM_GAP_SECONDS,
                       bypass="auto", bypass_seen=False, rated_wh=None, states=None):
     """{ts} of stored polls whose backup draw was grid pass-through: :func:`light_passthrough` on the back-dated light
-    state (a loss later confirmed by battery discharge is not pass-through) or :func:`capacity_flat_marks`."""
+    state (a loss later confirmed by battery discharge is not pass-through; nor a row whose capacity was falling,
+    :func:`capacity_falling_marks`) or :func:`capacity_flat_marks`."""
     ordered = sorted((r for r in rows if r.get("ts") is not None), key=lambda r: r["ts"])
     if states is None:
         states = light_states(ordered, threshold_w=threshold_w, confirm_gap=confirm_gap, bypass=bypass,
                               bypass_seen=bypass_seen)
     state_at = dict(states)
     flat = capacity_flat_marks(ordered, soc_quantum(rated_wh, ordered))
-    return {r["ts"] for r, f in zip(ordered, flat)
+    falling = capacity_falling_marks(ordered)
+    return {r["ts"] for r, f, down in zip(ordered, flat, falling)
             if f or light_passthrough(state_at.get(r["ts"]), r.get("offgrid_w"), threshold_w=threshold_w,
-                                      bypass=bypass)}
+                                      bypass=bypass, discharging=down)}
 
 
 def _push(merged, a, b, state):

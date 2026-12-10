@@ -288,7 +288,7 @@ object DirectEngine {
         val root = DirectStatusComposer.compose(
             results, flow, outage, insights, Instant.ofEpochMilli(nowMs).toString(), settings.deviceModel,
             fallbackRatedWh = settings.ratedCapacityWh,
-            gridDraw = if (es != null) GridDrawCalculator.compute(ongrid, offgrid, grid, bypassNow || capacityFlat, flow.method) else null,
+            gridDraw = if (es != null) GridDrawCalculator.compute(ongrid, offgrid, grid, bypassNow || capacityFlat, flow.method, flow.direction) else null,
         )
         runCatching { rememberGood(context, settings, root, nowMs) }
         return DirectPoll.Ok(root)

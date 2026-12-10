@@ -100,15 +100,18 @@ class FieldStandbyTests(unittest.TestCase):
         self.check_field(bypass="yes", seen=False)
 
     def test_tracker_alone_explains_the_bug(self):
-        # the root cause: bypass_active is false at every background poll (gap > confirm_gap) although the light is ON
+        # 1.4.19 root cause: bypass_active was false at every background poll (gap > confirm_gap) although the light
+        # was ON. Since the gap-tolerant window (quantized outage fix) the background poll integrates the 15-min gap
+        # and confirms the flat battery as bypass; the light rule (light_passthrough) still covers the first polls.
         tracker = gridstate._seed(None, True)
         flags = []
         for ts, off, on, wh in prelude() + field_polls():
             tracker, _ = gridstate.step(tracker, ts, off, on, wh, confirm_gap=120.0)
             flags.append((tracker.state, tracker.bypass_active))
         self.assertEqual(("on", False), flags[60])        # first load poll: pending loss
-        self.assertEqual(("on", False), flags[60 + 9])    # background poll 15 min later: window reset
+        self.assertEqual(("on", True), flags[60 + 9])     # background poll 15 min later: flat over 397 Wh → bypass
         self.assertTrue(gridstate.light_passthrough("on", 1590.0))
+        self.assertFalse(gridstate.light_passthrough("on", 1590.0, discharging=True))
 
 
 class RealDischargeTests(unittest.TestCase):

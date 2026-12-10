@@ -97,11 +97,14 @@ class BypassRuleTests(unittest.TestCase):
         t, log = run(points)
         self.assertTrue(all(e[1].state == "off" for e in log))
 
-    def test_failed_poll_restarts_the_energy_window(self):
+    def test_failed_poll_keeps_the_energy_window(self):
+        # gap-tolerant window: a failed poll between two 6-min halves does not hide 40 Wh of a flat battery
         points = draw(T0, 6, 200.0, drains=False) + [(T0 + 6 * 60 + 20, None, None, None)] + \
             draw(T0 + 6 * 60 + 40, 6, 200.0, drains=False)
         t, log = run(points)
-        self.assertTrue(all(e[1].state == "off" for e in log))   # neither window reached 30 Wh
+        self.assertEqual("off", log[0][1].state)
+        self.assertEqual("on", t.state)
+        self.assertEqual("bypass_no_discharge", t.confirmed_by)
 
     def test_missing_bat_wh_keeps_the_legacy_rule(self):
         points = [(ts, off, on, None) for ts, off, on, _ in draw(T0, 20, 200.0, drains=False)]
@@ -110,9 +113,16 @@ class BypassRuleTests(unittest.TestCase):
 
     def test_long_gap_restarts_the_energy_window(self):
         a = draw(T0, 6, 200.0, drains=False)
-        b = draw(a[-1][0] + 600, 6, 200.0, drains=False)
+        b = draw(a[-1][0] + gridstate.WINDOW_MAX_GAP_SECONDS + 60, 6, 200.0, drains=False)
         t, log = run(a + b, confirm_gap=120.0)
         self.assertTrue(all(e[1].state == "off" for e in log))
+
+    def test_background_gap_keeps_the_energy_window(self):
+        # 10 min between answers (phone background polls): integrated, not restarted
+        a = draw(T0, 6, 200.0, drains=False)
+        b = draw(a[-1][0] + 600, 3, 200.0, drains=False)
+        t, _ = run(a + b, confirm_gap=120.0)
+        self.assertEqual("on", t.state)
 
 
 class LearnedBypassTests(unittest.TestCase):

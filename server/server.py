@@ -124,7 +124,8 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
        active (``bypass_active``: the light is ON while the backup draws, gridstate.light_passthrough) or bat_wh
        stayed flat under a draw worth ≥ 2 SOC steps (``capacity_flat``, gridstate.capacity_flat_now) → method
        «measured_ac_power_bypass»; with ongrid ≈ 0 nothing is measured and step 2 decides (flat → idle), method
-       «capacity_flat_passthrough» when only the capacity guard left the draw out.
+       «capacity_flat_passthrough» when only the capacity guard left the draw out. Neither applies while the
+       capacity trend (step 2 alone) says «discharging»: then the battery pays for the backup load.
     2. Both 0 → estimate from bat_capacity. A Venus E reports bat_capacity in whole SOC steps (rated/100 ≈ 51 Wh),
        so one step (e.g. the 100→99→100 % standby top-up) is not a trend: a quantized series needs ≥ 2 steps in
        the same direction within BATTERY_TREND_WINDOW_SECONDS, otherwise it is idle (reason «soc_step_guard»).
@@ -151,6 +152,12 @@ def calculate_battery_flow(samples: list[tuple[float, float]], battery_capacity_
         if math.isfinite(timestamp) and math.isfinite(energy_wh):
             clean.append((timestamp, energy_wh))
 
+    if (bypass_active or capacity_flat) and ac_battery_power(ongrid_w, offgrid_w)[1] is False and clean:
+        # the light says pass-through, but the capacity trend says the battery is falling → it pays for the backup
+        # load (a real outage not confirmed yet): measured discharge, not pass-through (gridstate.light_passthrough)
+        trend = calculate_battery_flow(clean, battery_capacity_wh, rated_capacity_wh)
+        if trend.get("direction") == "discharging":
+            bypass_active = capacity_flat = False
     measured, passthrough = ac_battery_power(ongrid_w, offgrid_w, bool(bypass_active) or bool(capacity_flat))
     flat_only = passthrough and capacity_flat and not bypass_active and not ac_battery_power(ongrid_w, offgrid_w)[1]
     power_w = None
@@ -597,7 +604,8 @@ class MarstekPoller:
             # Total taken from the grid: battery charge + the backup load the UPS bypass passes through (light on only)
             draw = grid_draw(es.get("ongrid_power"), es.get("offgrid_power"), light,
                              bypass_active=bypass_now or capacity_flat,
-                             flow_method=battery_flow.get("method")) if es else None
+                             flow_method=battery_flow.get("method"),
+                             flow_direction=battery_flow.get("direction")) if es else None
             self.data["grid_draw"] = draw
             self.data["grid_draw_w"] = draw["w"] if draw else None
             try:  # «Чи вистачить» + charge advice (sufficiency.py) — read by the web hero and the Telegram alert

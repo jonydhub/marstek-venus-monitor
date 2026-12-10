@@ -13,11 +13,13 @@ data class GridDraw(val watts: Long, val chargeW: Long, val passthroughW: Long) 
  * pass-through = the backup draw (offgrid ≥ 10 W) when [BatteryFlowCalculator.measuredAc] leaves it out of the battery
  * flow (grid charging below −50 W or [bypassActive] = the tracker's bypass_now) or [flowMethod] says so; otherwise
  * the battery inverter feeds the backup port → 0. ongrid > 0 adds nothing.
- * Venus E 3.0: −498 / +1569 → 2067 W (Marstek app: Grid 498 W, Backup 1.57 kW).
+ * Venus E 3.0: −498 / +1569 → 2067 W (Marstek app: Grid 498 W, Backup 1.57 kW). [flowDirection] «discharging» (the battery
+ * supplies the load) → null: the grid can't be feeding it (field report: «З мережі 204 Вт» during a real outage).
  */
 object GridDrawCalculator {
-    fun compute(ongridW: Double?, offgridW: Double?, light: String?, bypassActive: Boolean = false, flowMethod: String? = null): GridDraw? {
-        if (light != "on") return null
+    fun compute(ongridW: Double?, offgridW: Double?, light: String?, bypassActive: Boolean = false, flowMethod: String? = null,
+                flowDirection: String? = null): GridDraw? {
+        if (light != "on" || flowDirection == "discharging") return null
         val ongrid = ongridW?.takeIf { it.isFinite() }
         val offgrid = offgridW?.takeIf { it.isFinite() }
         val charge = if (ongrid != null && -ongrid >= BatteryFlowCalculator.MEASURED_MIN_W) -ongrid else 0.0

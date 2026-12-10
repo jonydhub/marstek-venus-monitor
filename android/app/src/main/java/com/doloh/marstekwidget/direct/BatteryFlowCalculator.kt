@@ -86,13 +86,24 @@ object BatteryFlowCalculator {
         samples: List<CapacitySample>, batteryCapacityWh: Double?, ratedCapacityWh: Double?,
         ongridW: Double? = null, offgridW: Double? = null, bypassActive: Boolean = false,
         /** bat_wh flat under a draw worth ≥ 2 SOC steps ([GridHysteresis.capacityFlatNow]): the draw is pass-through;
-         *  with ongrid ≈ 0 the trend decides and the method reads «capacity_flat_passthrough» (server: capacity_flat). */
+         *  with ongrid ≈ 0 the trend decides and the method reads «capacity_flat_passthrough» (server: capacity_flat).
+         *  Neither [bypassActive] nor this applies while the capacity trend alone says «discharging». */
         capacityFlat: Boolean = false,
     ): BatteryFlow {
         val clean = samples.filter { it.t.isFinite() && it.wh.isFinite() }
         val empty = BatteryFlow(false, null, "unknown", 0, 0, "collecting_samples", null, null)
-        val (measured, passthrough) = measuredAc(ongridW, offgridW, bypassActive || capacityFlat)
-        val flatOnly = passthrough && capacityFlat && !bypassActive && !measuredAc(ongridW, offgridW).second
+        var bypassNow = bypassActive
+        var flatNow = capacityFlat
+        if ((bypassNow || flatNow) && !measuredAc(ongridW, offgridW).second && clean.isNotEmpty() &&
+            calculate(clean, batteryCapacityWh, ratedCapacityWh).direction == "discharging"
+        ) {
+            // the light says pass-through, but the capacity trend says the battery is falling → it pays for the backup
+            // load (a real outage not confirmed yet): measured discharge (server calculate_battery_flow, same rule)
+            bypassNow = false
+            flatNow = false
+        }
+        val (measured, passthrough) = measuredAc(ongridW, offgridW, bypassNow || flatNow)
+        val flatOnly = passthrough && flatNow && !bypassNow && !measuredAc(ongridW, offgridW).second
         var base: BatteryFlow
         var power: Double
         if (measured != null) {

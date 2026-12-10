@@ -100,10 +100,13 @@ class GridBypassTest {
     }
 
     @Test
-    fun failedPollRestartsTheEnergyWindow() {
+    fun failedPollKeepsTheEnergyWindow() {
+        // gap-tolerant window: a failed poll between two 6-min halves does not hide 40 Wh of a flat battery
         val points = draw(t0, 6.0, 200.0, drains = false) + P(t0 + 380, null, null, null) + draw(t0 + 400, 6.0, 200.0, drains = false)
-        val (_, log) = run(points)
-        assertTrue(log.all { it.t.state == "off" })
+        val (t, log) = run(points)
+        assertEquals("off", log[0].t.state)
+        assertEquals("on", t.state)
+        assertEquals("bypass_no_discharge", t.confirmedBy)
     }
 
     @Test
@@ -115,9 +118,18 @@ class GridBypassTest {
     @Test
     fun longGapRestartsTheEnergyWindow() {
         val a = draw(t0, 6.0, 200.0, drains = false)
-        val b = draw(a.last().ts + 600, 6.0, 200.0, drains = false)
+        val b = draw(a.last().ts + GridHysteresis.WINDOW_MAX_GAP_SECONDS + 60, 6.0, 200.0, drains = false)
         val (_, log) = run(a + b, gap = 120.0)
         assertTrue(log.all { it.t.state == "off" })
+    }
+
+    @Test
+    fun backgroundGapKeepsTheEnergyWindow() {
+        // 10 min between answers (phone background polls): integrated, not restarted
+        val a = draw(t0, 6.0, 200.0, drains = false)
+        val b = draw(a.last().ts + 600, 3.0, 200.0, drains = false)
+        val (t, _) = run(a + b, gap = 120.0)
+        assertEquals("on", t.state)
     }
 
     private fun learnedOn(): GridTracker {

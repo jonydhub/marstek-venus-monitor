@@ -15,8 +15,17 @@ package com.doloh.marstekwidget.direct
  * drop D of bat_wh (~5 Wh steps): E ≥ 30 Wh and D < 0.25·E → grid-fed (`bypass_no_discharge`, back-dated). A or B
  * learns `bypassLoadSeen` (persisted per device by the caller). Learned — or forced by [GridBypass.mode] "yes" — a
  * new draw is only a *pending loss* (state kept) until the battery visibly discharges (D ≥ 10 Wh and D ≥ 0.4·E),
- * then OFF back-dated to the window start. The window restarts after each decision, after 120 Wh without one, and
- * when the draw stops, a poll fails, the gap exceeds confirmGap or bat_wh is missing. Mode "no" = legacy rules.
+ * then OFF back-dated to the window start. The window restarts after each decision, after 120 Wh without one, when
+ * bat_wh rises above its start (a top-up ended) or is missing, the grid port exports (ongrid > +50 W) or no answered draw came for 30 min; it survives failed
+ * polls, 15-min background polls and (light ON) load pauses ≤ 10 min — E is integrated over the gaps. Mode "no" =
+ * legacy rules.
+ *
+ * Capacity resolution (gridstate «Capacity resolution», keep in sync): the tracker learns the bat_wh resolution
+ * ([GridTracker.whRes] ≈ GCD of the observed steps, [mergeResolution]). ≥ 20 Wh = whole SOC steps (rated/100 = 51.2 Wh,
+ * ~15 min at 200 W): «no discharge» then needs E ≥ 2 steps (30 Wh is less than one step — a real outage looked like
+ * bypass between two steps and flipped the light back ON; field report after 1.4.21), a loss needs a drop of 2 steps
+ * (one = the 100→99 % top-up dip or self-consumption) and D ≥ 0.4·E, an inconclusive window restarts after 4 steps; a
+ * quantized loss is back-dated to where the backup energy since then ≈ D ([lossStart]).
  */
 data class GridTracker(
     val state: String? = null,
@@ -37,8 +46,21 @@ data class GridTracker(
     val drawSince: Double? = null,
     val drawStartWh: Double? = null,
     val drawWh: Double = 0.0,
+    /** Last poll integrated into the window and its backup W (0 during a pause). */
+    val drawLastTs: Double? = null,
+    val drawLastW: Double? = null,
+    /** Light ON: first poll of the current load pause inside the window. */
+    val drawPauseSince: Double? = null,
+    /** (ts, E) of the window, oldest first (≤ [GridHysteresis.WINDOW_POINTS]) — quantized back-dating. */
+    val drawPts: List<Pair<Double, Double>> = emptyList(),
+    /** Last answered bat_wh (any poll) and the learned bat_wh resolution (Wh). */
+    val whPrev: Double? = null,
+    val whRes: Double? = null,
 ) {
-    internal fun noWindow() = copy(drawSince = null, drawStartWh = null, drawWh = 0.0, bypassActive = false)
+    internal fun noWindow() = copy(drawSince = null, drawStartWh = null, drawWh = 0.0, bypassActive = false,
+        drawLastTs = null, drawLastW = null, drawPauseSince = null, drawPts = emptyList())
+    internal fun clearWindowKeepActive() = copy(drawSince = null, drawStartWh = null, drawWh = 0.0,
+        drawLastTs = null, drawLastW = null, drawPauseSince = null, drawPts = emptyList())
 }
 
 data class GridSignal(
@@ -83,6 +105,37 @@ object GridHysteresis {
     const val DISCHARGE_MIN_WH = 10.0
     const val DISCHARGE_MIN_RATIO = 0.4
     const val BYPASS_WINDOW_MAX_WH = 120.0
+    const val WINDOW_MAX_GAP_SECONDS = 1800.0
+    const val DRAW_PAUSE_MAX_SECONDS = 600.0
+    const val GRID_EXPORT_W = 50.0
+    const val QUANTIZED_MIN_WH = 20.0
+    const val QUANTIZED_FLAT_STEPS = 2.0
+    const val QUANTIZED_LOSS_STEPS = 2.0
+    const val QUANTIZED_MAX_STEPS = 4.0
+    const val RES_TOLERANCE_WH = 2.0
+    const val WINDOW_POINTS = 64
+    const val FALLING_WINDOW_SECONDS = 1800.0
+
+    /**
+     * bat_wh resolution after one more observed |Δ| (Wh): ≈ GCD with [tol] slack (102.4 + 153.6 → 51.2, 51 / 52 → 51,
+     * ~5 Wh steps stay ~5); |Δ| ≤ 0.5 is ignored (gridstate.merge_resolution).
+     */
+    fun mergeResolution(res: Double?, delta: Double, tol: Double = RES_TOLERANCE_WH): Double? {
+        if (!delta.isFinite() || delta <= 0.5) return res
+        if (res == null) return delta
+        var a = maxOf(res, delta)
+        var b = minOf(res, delta)
+        while (b > tol) {
+            val r = a % b
+            if (r <= tol || b - r <= tol) return b
+            a = b
+            b = r
+        }
+        return b
+    }
+
+    /** The SOC step (Wh) when bat_wh moves in whole SOC steps (learned resolution ≥ 20 Wh), else null. */
+    fun quantumOf(t: GridTracker): Double? = t.whRes?.takeIf { it >= QUANTIZED_MIN_WH }
 
     /** Longest pause between two polls that still counts as consecutive: ≥ 120 s and 2.5 × the poll interval. */
     fun confirmGapSeconds(pollSeconds: Double): Double = maxOf(DEFAULT_CONFIRM_GAP_SECONDS, 2.5 * pollSeconds)
@@ -102,14 +155,20 @@ object GridHysteresis {
         val ongrid = ongridW?.takeIf(Double::isFinite)
         val wh = batWh?.takeIf(Double::isFinite)
         val mode = GridBypass.normalize(bypass)
-        if (offgrid == null) {
-            return t.noWindow().copy(zeroSince = null, failedSinceBackup = true, lastTs = ts) to GridSignal(pending = t.state == "off")
+        val whPrev = wh ?: t.whPrev
+        if (wh != null && t.whPrev != null && kotlin.math.abs(wh - t.whPrev!!) > 0.5) {
+            val res = mergeResolution(t.whRes, kotlin.math.abs(wh - t.whPrev!!))
+            if (res != t.whRes) t = t.copy(whRes = res)
         }
-        if (t.lastTs != null && ts - t.lastTs!! > confirmGap) t = t.noWindow().copy(zeroSince = null)
+        if (offgrid == null) { // failed poll: breaks a zero-load run; the energy window survives (gap-tolerant)
+            return t.copy(zeroSince = null, failedSinceBackup = true, lastTs = ts, whPrev = whPrev) to GridSignal(pending = t.state == "off")
+        }
+        if (t.lastTs != null && ts - t.lastTs!! > confirmGap) t = t.copy(zeroSince = null)
+        if (t.drawLastTs != null && ts - t.drawLastTs!! > WINDOW_MAX_GAP_SECONDS) t = t.noWindow()
         var signal: GridSignal
         val gridImport = ongrid != null && ongrid < GRID_CHARGE_W
         if (offgrid >= thresholdW && mode != GridBypass.NO) {
-            val (nt, ns) = draw(t, ts, offgrid, wh, gridImport, mode)
+            val (nt, ns) = draw(t, ts, offgrid, ongrid, wh, gridImport, mode)
             t = nt
             signal = ns
         } else if (offgrid >= thresholdW) {
@@ -125,7 +184,12 @@ object GridHysteresis {
                 tripped = false, confirmedBy = if (wasOff) "grid_charging" else t.confirmedBy)
             signal = GridSignal(returnedAt = if (wasOff) ts else null)
         } else if (t.state == "on") {
-            t = t.noWindow().copy(zeroSince = null)
+            t = if (t.drawSince != null && t.drawLastTs != null) {
+                val pause = t.drawPauseSince ?: ts
+                if (ts - pause > DRAW_PAUSE_MAX_SECONDS || wh == null) t.noWindow().copy(zeroSince = null)
+                else if (t.drawStartWh != null && wh > t.drawStartWh!! + 0.5) startWindow(t, ts, 0.0, wh).copy(zeroSince = null, drawPauseSince = pause)
+                else integrate(t, ts, 0.0).copy(zeroSince = null, drawPauseSince = pause) // a load pause inside the window (a fridge cycles)
+            } else t.noWindow().copy(zeroSince = null)
             signal = GridSignal()
         } else {
             t = t.noWindow()
@@ -149,26 +213,53 @@ object GridHysteresis {
                 signal = GridSignal(tripW = tripNow, pending = t.state == "off")
             }
         }
-        t = t.copy(lastTs = ts, prevBackup = t.lastBackup, lastBackup = offgrid, failedSinceBackup = false)
+        t = t.copy(lastTs = ts, prevBackup = t.lastBackup, lastBackup = offgrid, failedSinceBackup = false, whPrev = whPrev)
         return t to signal
     }
 
+    /** (E for «no discharge», minimum drop for a loss, E after which an inconclusive window restarts) — gridstate._limits. */
+    private fun limits(t: GridTracker): Triple<Double, Double, Double> {
+        val q = quantumOf(t) ?: return Triple(BYPASS_WINDOW_WH, DISCHARGE_MIN_WH, BYPASS_WINDOW_MAX_WH)
+        return Triple(maxOf(BYPASS_WINDOW_WH, QUANTIZED_FLAT_STEPS * q), maxOf(DISCHARGE_MIN_WH, (QUANTIZED_LOSS_STEPS - 0.2) * q),
+            maxOf(BYPASS_WINDOW_MAX_WH, QUANTIZED_MAX_STEPS * q))
+    }
+
+    private fun startWindow(t: GridTracker, ts: Double, w: Double, wh: Double) = t.copy(drawSince = ts, drawStartWh = wh, drawWh = 0.0,
+        drawLastTs = ts, drawLastW = w, drawPauseSince = null, drawPts = listOf(ts to 0.0))
+
+    /** Adds the energy since the last window poll (trapezoid over any gap ≤ [WINDOW_MAX_GAP_SECONDS]). */
+    private fun integrate(t: GridTracker, ts: Double, w: Double): GridTracker {
+        val energy = t.drawWh + ((t.drawLastW ?: 0.0) + w) / 2.0 * maxOf(0.0, ts - t.drawLastTs!!) / 3600.0
+        return t.copy(drawWh = energy, drawLastTs = ts, drawLastW = w, drawPts = (t.drawPts + (ts to energy)).takeLast(WINDOW_POINTS))
+    }
+
+    /** Back-dating of a learned-bypass loss: the window start (fine), or — quantized — the earliest window poll after
+     *  which the backup output delivered ≤ D Wh, never before the window start (gridstate._loss_start). */
+    private fun lossStart(t: GridTracker, drop: Double, since: Double): Double {
+        val q = quantumOf(t) ?: return since
+        val budget = drop
+        for ((ts, energy) in t.drawPts) if (t.drawWh - energy <= budget) return maxOf(since, ts)
+        return since
+    }
+
     /** The backup output draws and bypass handling is on (auto / yes): rules A and B, learned mode (gridstate._draw). */
-    private fun draw(start: GridTracker, ts: Double, offgrid: Double, wh: Double?, gridImport: Boolean, mode: String): Pair<GridTracker, GridSignal> {
+    private fun draw(start: GridTracker, ts: Double, offgrid: Double, ongrid: Double?, wh: Double?, gridImport: Boolean, mode: String): Pair<GridTracker, GridSignal> {
         var t = start
+        val export = ongrid != null && ongrid > GRID_EXPORT_W
         t = when {
-            wh == null -> t.copy(drawSince = null, drawStartWh = null, drawWh = 0.0)
-            t.drawSince == null || t.drawStartWh == null || t.lastBackup == null || t.lastTs == null ->
-                t.copy(drawSince = ts, drawStartWh = wh, drawWh = 0.0)
-            else -> t.copy(drawWh = t.drawWh + (t.lastBackup!! + offgrid) / 2.0 * maxOf(0.0, ts - t.lastTs!!) / 3600.0)
+            wh == null || export -> t.clearWindowKeepActive()
+            t.drawSince == null || t.drawStartWh == null || t.drawLastTs == null -> startWindow(t, ts, offgrid, wh)
+            wh > t.drawStartWh!! + 0.5 -> startWindow(t, ts, offgrid, wh) // bat_wh rose (a top-up ended): judge from the new level
+            else -> integrate(t, ts, offgrid).copy(drawPauseSince = null)
         }
         val window = t.drawSince != null && t.drawStartWh != null
         val expected = if (window) t.drawWh else 0.0
         val drop = if (window) t.drawStartWh!! - wh!! else 0.0
-        fun GridTracker.restart() = if (wh != null) copy(drawSince = ts, drawStartWh = wh, drawWh = 0.0) else this
+        val (flatWh, lossWh, maxWh) = limits(t)
+        fun GridTracker.restart() = if (wh != null && !export) startWindow(this, ts, offgrid, wh) else this
         val learned = t.bypassLoadSeen || mode == GridBypass.YES
         val since = if (window) t.drawSince!! else ts
-        if (gridImport || (window && expected >= BYPASS_WINDOW_WH && drop < BYPASS_MAX_DROP_RATIO * expected)) {
+        if (gridImport || (window && expected >= flatWh && drop < BYPASS_MAX_DROP_RATIO * expected)) {
             val basis = if (gridImport) "grid_charging" else "bypass_no_discharge"
             val wasOff = t.state == "off"
             val back = if (gridImport) ts else since
@@ -178,16 +269,16 @@ object GridHysteresis {
                 bypassLoadSeen = mode == GridBypass.AUTO || t.bypassLoadSeen, bypassActive = true).restart()
             return t to GridSignal(returnedAt = if (wasOff) back else null)
         }
-        if (window && drop >= DISCHARGE_MIN_WH && drop >= DISCHARGE_MIN_RATIO * expected) {
+        if (window && drop >= lossWh && drop >= DISCHARGE_MIN_RATIO * expected) {
             val lost = t.state != "off"
-            val at = if (learned) since else ts
+            val at = if (learned) lossStart(t, drop, since) else ts
             t = t.copy(state = "off", offSince = if (!lost && t.offSince != null) t.offSince else at, onSince = null,
                 zeroSince = null, tripped = false, tripW = null, tripAt = null, confirmedBy = null,
                 lostBy = if (lost) (if (learned) "battery_discharge" else "backup_draw") else t.lostBy,
                 bypassActive = false).restart()
             return t to GridSignal(lost = lost, lostAt = if (lost) at else null)
         }
-        if (window && expected >= BYPASS_WINDOW_MAX_WH) t = t.restart()
+        if (window && expected >= maxWh) t = t.restart()
         if (learned && t.state != "off" && !t.bypassActive) return t.copy(zeroSince = null) to GridSignal(pendingLoss = true)
         if (learned && t.bypassActive) return t.copy(zeroSince = null) to GridSignal()
         val lost = t.state != "off"
@@ -295,12 +386,46 @@ object GridHysteresis {
      * once learned / forced, as a pending loss until the battery visibly discharges (then OFF = battery output).
      * Mode "no": a draw always means OFF. 1.4.19 field report (Venus E 3.0, SOC 100 %, backup 1.59 kW, ongrid 0):
      * «Світло є» + «Розряджається 1,6 кВт», because bypassActive is cleared by every poll gap > confirmGap (15-min
-     * background polls) and is false for the first ≥ 30 Wh of each window.
+     * background polls) and is false for the first ≥ 30 Wh of each window. [discharging]: the bat_capacity trend says the
+     * battery is falling — then it pays for the draw, never pass-through (field report: «Світло є» + «З мережі 204 Вт»
+     * during a real outage).
      */
     fun lightPassthrough(state: String?, offgridW: Double?, thresholdW: Double = GridStateDetector.DEFAULT_THRESHOLD_W,
-                         bypass: String = GridBypass.AUTO): Boolean =
-        state == "on" && offgridW != null && offgridW.isFinite() && offgridW >= thresholdW &&
+                         bypass: String = GridBypass.AUTO, discharging: Boolean = false): Boolean =
+        state == "on" && offgridW != null && offgridW.isFinite() && offgridW >= thresholdW && !discharging &&
             GridBypass.normalize(bypass) != GridBypass.NO
+
+    /** Learned bat_wh resolution of [points] (sorted by ts) — [mergeResolution] over consecutive steps. */
+    fun capacityResolution(points: List<GridPoint>): Double? {
+        var res: Double? = null
+        var prev: Double? = null
+        points.forEach { p ->
+            val wh = p.batWh?.takeIf(Double::isFinite) ?: return@forEach
+            if (prev != null && kotlin.math.abs(wh - prev!!) > 0.5) res = mergeResolution(res, kotlin.math.abs(wh - prev!!))
+            prev = wh
+        }
+        return res
+    }
+
+    /**
+     * Per point ([points] sorted by ts): true = bat_wh fell by ≥ 2 SOC steps within the previous 30 min (whole-step units
+     * only) — the battery pays for the backup draw, so it is not pass-through (gridstate.capacity_falling_marks).
+     */
+    fun capacityFallingMarks(points: List<GridPoint>): BooleanArray {
+        val out = BooleanArray(points.size)
+        val res = capacityResolution(points)
+        if (res == null || res < QUANTIZED_MIN_WH) return out
+        val need = (QUANTIZED_LOSS_STEPS - 0.2) * res
+        val window = ArrayDeque<Pair<Double, Double>>()
+        points.forEachIndexed { i, p ->
+            val wh = p.batWh?.takeIf(Double::isFinite) ?: return@forEachIndexed
+            while (window.isNotEmpty() && p.ts - window.first().first > FALLING_WINDOW_SECONDS) window.removeFirst()
+            while (window.isNotEmpty() && window.last().second <= wh) window.removeLast()
+            window.addLast(p.ts to wh)
+            out[i] = window.first().second - wh >= need
+        }
+        return out
+    }
 
     const val CAPACITY_FLAT_QUANTA = 2.0
     const val CAPACITY_FLAT_MIN_W = 50.0
@@ -364,7 +489,8 @@ object GridHysteresis {
 
     /**
      * Timestamps of stored polls whose backup draw was grid pass-through (gridstate.passthrough_marks): [lightPassthrough]
-     * on the back-dated light state (a loss later confirmed by battery discharge is not pass-through) or
+     * on the back-dated light state (a loss later confirmed by battery discharge is not pass-through; nor a row whose
+     * capacity was falling, [capacityFallingMarks]) or
      * [capacityFlatMarks] with [quantum] (one SOC step, Wh).
      */
     fun passthroughMarks(
@@ -378,8 +504,9 @@ object GridHysteresis {
         val sorted = points.sortedBy { it.ts }
         val stateAt = (states ?: lightStates(sorted, thresholdW, confirmGap, bypass)).toMap()
         val flat = capacityFlatMarks(sorted, quantum)
+        val falling = capacityFallingMarks(sorted)
         return sorted.indices.filter { i ->
-            flat[i] || lightPassthrough(stateAt[sorted[i].ts], sorted[i].offgridW, thresholdW, bypass.normalized)
+            flat[i] || lightPassthrough(stateAt[sorted[i].ts], sorted[i].offgridW, thresholdW, bypass.normalized, falling[i])
         }.map { sorted[it].ts }.toSet()
     }
 }
