@@ -41,6 +41,7 @@ object OfficialSources {
         "zaporizhzhia" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.ZAPORIZHZHIA))
         "chernivtsi" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.CHERNIVTSI))
         "zakarpattia" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.ZAKARPATTIA)) // PNG tables (ZakarpattiaParser)
+        "mykolaiv" -> listOf(OfficialSource.Oblenergo(OutageSourceKind.MYKOLAIV)) // off.energy.mk.ua JSON (MykolaivParser)
         else -> emptyList()
     }
 

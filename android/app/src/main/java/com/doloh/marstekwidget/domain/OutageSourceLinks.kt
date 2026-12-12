@@ -12,6 +12,7 @@ object OutageSourceLinks {
             key == "zaporizhzhia" || key.contains("запоріж") -> "https://www.zoe.com.ua/outage/"
             key == "chernivtsi" || key.contains("чернів") -> "https://oblenergo.cv.ua/shutdowns/"
             key == "zakarpattia" || key.contains("закарпат") -> "https://zakarpat.energy/customers/break-in-electricity-supply/schedule/"
+            key == "mykolaiv" || key.contains("миколаїв") -> "https://off.energy.mk.ua/"
             else -> null
         }
     }

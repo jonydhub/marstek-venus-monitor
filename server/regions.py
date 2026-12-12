@@ -1,8 +1,8 @@
 """Canonical outage regions (ids = hukpo/ua-outages RegionId) and the sources that cover each.
 
 `official`: direct sources we read ourselves, tried in order (loe, yasno, dtek-mirror, kharkiv-tg, kharkiv,
-poltava, zaporizhzhia, chernivtsi, zakarpattia — see outage.py / yasno.py / dtekmirror.py / oblenergo.py /
-zakarpattia.py); the next one is
+poltava, zaporizhzhia, chernivtsi, zakarpattia, mykolaiv — see outage.py / yasno.py / dtekmirror.py / oblenergo.py /
+zakarpattia.py / mykolaiv.py); the next one is
 used when the previous fails or has nothing published. `ua`: present in the ua-outages aggregate (gone since
 26.11.2026 — kept as the last fallback in case it returns).
 `aliases`: legacy region slugs from earlier configurations (e.g. lvivska-oblast), still accepted.
@@ -31,7 +31,7 @@ REGIONS = {
     "dnipro-cek": _r("Дніпропетровська область (ЦЕК)", "Центральна енергетична компанія (через YASNO)", (), ("yasno", "dtek-mirror")),
     "odesa": _r("Одеська область", "ДТЕК Одеські електромережі", ("odeska-oblast",), ("dtek-mirror",)),
     "donetsk": _r("Донецька область", "ДТЕК Донецькі електромережі", ("donetska-oblast",)),
-    "mykolaiv": _r("Миколаївська область", "Миколаївобленерго", ("mikolaivska-oblast",)),
+    "mykolaiv": _r("Миколаївська область", "Миколаївобленерго", ("mikolaivska-oblast",), "mykolaiv"),
     "poltava": _r("Полтавська область", "Полтаваобленерго", ("poltavska-oblast",), "poltava"),
     "kharkiv": _r("Харківська область", "Харківобленерго", ("kharkivska-oblast", "harkivska-oblast"), ("kharkiv-tg", "kharkiv")),
     "zaporizhzhia": _r("Запорізька область", "Запоріжжяобленерго", ("zaporizka-oblast",), "zaporizhzhia"),

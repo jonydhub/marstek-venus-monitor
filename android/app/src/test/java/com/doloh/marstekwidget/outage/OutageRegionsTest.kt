@@ -20,7 +20,7 @@ class OutageRegionsTest {
     fun sourcesPerRegion() {
         assertEquals(false, OutageRegions.byId("vinnytsia")!!.inUaOutages)
         assertEquals(false, OutageRegions.byId("vinnytsia")!!.hasScheduleSource)
-        for (id in listOf("kharkiv", "poltava", "zaporizhzhia", "chernivtsi", "zakarpattia", "lviv", "kyiv", "odesa")) {
+        for (id in listOf("kharkiv", "poltava", "zaporizhzhia", "chernivtsi", "zakarpattia", "mykolaiv", "lviv", "kyiv", "odesa")) {
             assertTrue(id, OutageRegions.byId(id)!!.hasScheduleSource)
         }
         assertEquals((1..12).map(Int::toString), OutageRegions.byId("chernivtsi")!!.defaultQueues)

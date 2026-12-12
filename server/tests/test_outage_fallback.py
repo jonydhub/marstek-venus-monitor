@@ -139,6 +139,7 @@ class FallbackOrderTests(unittest.TestCase):
         self.assertEqual(sources_for("kharkiv"), ["kharkiv-tg", "kharkiv", "ua-outages"])
         self.assertEqual(sources_for("lviv"), ["loe", "ua-outages"])
         self.assertEqual(sources_for("zakarpattia"), ["zakarpattia", "ua-outages"])
+        self.assertEqual(sources_for("mykolaiv"), ["mykolaiv", "ua-outages"])
         self.assertEqual(sources_for("vinnytsia"), [])
 
     def test_queue_lists_without_aggregate(self):

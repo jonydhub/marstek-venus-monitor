@@ -70,6 +70,7 @@ class OfficialOutageProvider(
             OblenergoParsers.chernivtsi(pages)
         }
         OutageSourceKind.ZAKARPATTIA -> ZakarpattiaSource.fetch(fetcher, pngDecoder, today)
+        OutageSourceKind.MYKOLAIV -> MykolaivParser.fetch(fetcher)
         else -> throw OutageSourceException("not an oblenergo source: $kind")
     }
 

@@ -420,6 +420,7 @@ class ChernivtsiFetcher(_DirectFetcher):
 
 
 from zakarpattia import ZakarpattiaFetcher  # noqa: E402  (PNG schedule tables, own module)
+from mykolaiv import MykolaivFetcher  # noqa: E402  (off.energy.mk.ua JSON API, own module)
 
 DIRECT_FETCHERS = {cls.name: cls for cls in (KharkivTelegramFetcher, KharkivFetcher, PoltavaFetcher, ZaporizhzhiaFetcher,
-                                             ChernivtsiFetcher, ZakarpattiaFetcher)}
+                                             ChernivtsiFetcher, ZakarpattiaFetcher, MykolaivFetcher)}

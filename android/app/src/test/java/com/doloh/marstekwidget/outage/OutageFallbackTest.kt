@@ -148,6 +148,7 @@ class OutageFallbackTest {
         assertEquals(listOf("kharkiv-tg", "Kharkiv", "ua-outages"), tags("kharkiv"))
         assertEquals(listOf("LOE", "ua-outages"), tags("lviv"))
         assertEquals(listOf("zakarpattia", "ua-outages"), tags("zakarpattia"))
+        assertEquals(listOf("mykolaiv", "ua-outages"), tags("mykolaiv"))
         assertEquals(emptyList<String>(), tags("vinnytsia"))
         assertEquals("ДТЕК (дзеркало outage-data-ua)", OutageSourceKind.DTEK_MIRROR.displayName)
     }

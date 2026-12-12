@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 BYPASS_LOAD_MODES = ("auto", "yes", "no")
-PROVIDERS = ("auto", "off", "ua-outages", "loe", "yasno", "dtek-mirror", "kharkiv-tg", "kharkiv", "poltava", "zaporizhzhia", "chernivtsi", "zakarpattia")
+PROVIDERS = ("auto", "off", "ua-outages", "loe", "yasno", "dtek-mirror", "kharkiv-tg", "kharkiv", "poltava", "zaporizhzhia", "chernivtsi", "zakarpattia", "mykolaiv")
 _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 

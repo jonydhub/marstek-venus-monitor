@@ -19,6 +19,7 @@ enum class OutageSourceKind(val displayName: String, val tag: String) {
     DTEK_MIRROR("ДТЕК (дзеркало outage-data-ua)", "dtek-mirror"),
     KHARKIV_TG("Харківобленерго (Telegram)", "kharkiv-tg"),
     ZAKARPATTIA("Закарпаттяобленерго", "zakarpattia"),
+    MYKOLAIV("Миколаївобленерго", "mykolaiv"),
     UA_OUTAGES("ua-outages (офіційні дані обленерго)", "ua-outages"),
 }
 

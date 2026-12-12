@@ -132,6 +132,7 @@ class RegionTableTests(unittest.TestCase):
         self.assertEqual(by_id["chernivtsi"]["sources"], ["chernivtsi", "ua-outages"])
         self.assertEqual(by_id["zakarpattia"]["sources"], ["zakarpattia", "ua-outages"])
         self.assertEqual(by_id["zakarpattia"]["queues"][0], "1.1")
+        self.assertEqual(by_id["mykolaiv"]["sources"], ["mykolaiv", "ua-outages"])
         self.assertEqual(by_id["vinnytsia"]["sources"], [])
         self.assertEqual(by_id["vinnytsia"]["queues"], [])
         self.assertEqual(by_id["uz-lviv"]["sources"], ["ua-outages"])

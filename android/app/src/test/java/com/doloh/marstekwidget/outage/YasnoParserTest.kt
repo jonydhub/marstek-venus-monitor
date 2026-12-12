@@ -54,6 +54,7 @@ class YasnoParserTest {
         assertEquals(OutageSourceKind.CHERNIVTSI, OfficialSources.forRegion("chernivtsi")!!.kind)
         assertEquals(OutageSourceKind.ZAKARPATTIA, OfficialSources.forRegion("zakarpattia")!!.kind) // PNG tables
         assertEquals("Закарпаттяобленерго", OutageSourceKind.ZAKARPATTIA.displayName)
+        assertEquals(OutageSourceKind.MYKOLAIV, OfficialSources.forRegion("mykolaiv")!!.kind) // off.energy.mk.ua JSON
         assertEquals(null, OfficialSources.forRegion("vinnytsia")) // images + captcha only
         assertEquals(
             "https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/25/dsos/902/planned-outages",
