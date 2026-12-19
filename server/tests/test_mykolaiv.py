@@ -85,6 +85,19 @@ class ParseTest(unittest.TestCase):
             self.assertEqual(today[group], {"s": "s", "i": expected}, group)
         self.assertTrue(all(today[g]["s"] == "s" for g in GROUPS))
 
+    def test_possible_outage_is_maybe_live_2026_12_19(self):
+        # 19.12.2026 the operator added POSSIBLE_OUTAGE («Відключення можливе», new legend colour); before the fix every
+        # queue's day became unknown and the region showed nothing
+        active = json.loads((FIXTURES / "mykolaiv_active_2026-12-19.json").read_text(encoding="utf-8"))
+        result = m.MykolaivFetcher("2.1", client=client(active=active)).fetch(datetime(2026, 12, 19, 15, 0, tzinfo=KYIV))
+        self.assertEqual([s["date"] for s in result["schedules"]], ["2026-12-19"])
+        self.assertEqual([(hm(a), hm(b)) for a, b in result["schedules"][0]["groups"]["2.1"]], [("20:30", "21:30")])
+        self.assertEqual([(hm(a), hm(b)) for a, b in result["maybe"]],
+                         [("02:00", "06:00"), ("08:00", "12:00"), ("14:00", "18:00"), ("20:00", "20:30"),
+                          ("21:30", "00:00")])
+        entry = m.parse_active(active, m.parse_queues(QUEUES), m.parse_slots(SLOTS))
+        self.assertEqual(sorted(entry["days"]["2026-12-19"], key=m._group_key), GROUPS)
+
     def test_enabled_flag_does_not_drop_queues(self):
         # enabled=0 for 1.1 and 3.1 (not off at 08:38), both still have a schedule
         self.assertEqual([q["enabled"] for q in QUEUES if q["name"] in ("1.1", "3.1")], [0, 0])

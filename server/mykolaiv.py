@@ -7,7 +7,9 @@
                                                       "type": "OFF", "updated_at": "..."}, ...]}, ...]
 
 One element of `active` is one Kyiv day (`from` = Kyiv midnight in UTC); tomorrow is a second element once
-published. `type`: OFF and SURE_OFF = no power, PROBABLY_OFF = maybe («можливе»), ENABLE = power on. A queue
+published. `type` (site legend): OFF «Прогнозоване відключення» and SURE_OFF «Додаткове відключення» = no power,
+PROBABLY_OFF «Заживлення/знеструмлення» and POSSIBLE_OUTAGE «Відключення можливе» (since 19.12.2026) = maybe
+(«можливе»), ENABLE = power on. A queue
 without cells in a published day has no outages that day; an empty array = nothing published. Queue ids that
 are not ГПВ (`by-type/3` lists only the ГПВ queues) are skipped. A cell with an unknown type or time slot makes
 that queue's day unknown (never partly powered); a malformed response fails. `enabled` = the queue is switched
@@ -33,7 +35,7 @@ QUEUES_URL = BASE_URL + "/api/outage-queue/by-type/3"
 SLOTS_URL = BASE_URL + "/api/schedule/time-series"
 ACTIVE_URL = BASE_URL + "/api/v2/schedule/active"
 WEBSITE = BASE_URL + "/"
-KINDS = {"OFF": OFF, "SURE_OFF": OFF, "PROBABLY_OFF": MAYBE, "ENABLE": None}
+KINDS = {"OFF": OFF, "SURE_OFF": OFF, "PROBABLY_OFF": MAYBE, "POSSIBLE_OUTAGE": MAYBE, "ENABLE": None}
 MAX_ITEMS = 5000
 _GROUP = re.compile(r"\d{1,2}\.\d")
 _CLOCK = re.compile(r"(\d{2}):(\d{2})(?::\d{2})?")
