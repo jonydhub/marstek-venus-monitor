@@ -58,6 +58,16 @@ class MykolaivParserTest {
         assertTrue(groups.all { day.getValue(it).status == 's' })
     }
 
+    /** 19.12.2026: new type POSSIBLE_OUTAGE («Відключення можливе») — maybe; before the fix the whole region was empty. */
+    @Test
+    fun possibleOutageIsMaybeLive20261219() {
+        val days = MykolaivParser.parseActive(Fixtures.text("mykolaiv_active_2026-12-19.json"), queues, slots)
+        val day = days.days.getValue(LocalDate.of(2026, 12, 19))
+        assertEquals(groups, day.keys.sortedWith(compareBy({ MykolaivParser.groupKey(it)[0] }, { MykolaivParser.groupKey(it)[1] })))
+        assertEquals(DayEntry('s', listOf(p(120, 360), p(480, 720), p(840, 1080), p(1200, 1230), o(1230, 1290), p(1290, 1440))),
+            day["2.1"])
+    }
+
     @Test
     fun scheduleWindowsAndMaybe() {
         val s = MykolaivParser.parseActive(active, queues, slots).toSchedule(OutageSourceKind.MYKOLAIV, "2.1", today)

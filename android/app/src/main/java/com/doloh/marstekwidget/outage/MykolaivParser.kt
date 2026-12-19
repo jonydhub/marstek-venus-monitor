@@ -33,8 +33,10 @@ object MykolaivParser {
     private val clock = Regex("(\\d{2}):(\\d{2})(?::\\d{2})?")
     private val stamp: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
 
-    /** OFF / SURE_OFF → off (false), PROBABLY_OFF → maybe (true), ENABLE → power on (null). */
-    private val kinds: Map<String, Boolean?> = mapOf("OFF" to false, "SURE_OFF" to false, "PROBABLY_OFF" to true, "ENABLE" to null)
+    /** OFF / SURE_OFF → off (false), PROBABLY_OFF / POSSIBLE_OUTAGE («Відключення можливе», 19.12.2026) → maybe (true),
+     *  ENABLE → power on (null). */
+    private val kinds: Map<String, Boolean?> = mapOf("OFF" to false, "SURE_OFF" to false, "PROBABLY_OFF" to true,
+        "POSSIBLE_OUTAGE" to true, "ENABLE" to null)
 
     private fun fail(message: String): Nothing = throw OutageSourceException("Mykolaiv: $message")
 
